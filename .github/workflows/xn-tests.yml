@@ -37,7 +37,7 @@ run-name: "测试 XN（${{ inputs.suite }}）"
 #     会重建 / 消失，按锁直接 404；latest 的字节仍用同一次 release 的 .sha256sum 校验，
 #     实际 sha 记进 result.json 的 inputs.fixtures。
 #   * 上游 job 超时 1440min（self-hosted 上限）。本仓库的职能套件固定
-#     `timeout-minutes: 35`（分片后实测 ~25min）；perf / bench / manual / pgo 才用
+#     `timeout-minutes: 40`（分片后实测 ~28min）；perf / bench / manual / pgo 才用
 #     360min，并各自带 330min 的全局 deadline。
 #   * 额外一个 `repo tests` job 跑本仓库 `xn/tests/run-all.sh`（上游没有这部分）。
 #   * 上游 `target/test-runs` 直接传 artifact；本仓库 public，日志先打包成 tar.gz 再传。
@@ -110,9 +110,10 @@ jobs:
   upstream:
     name: upstream (${{ matrix.arch }} · ${{ matrix.shard }})
     runs-on: ${{ matrix.runner }}
-    # 职能套件分片后实测 ~25min，35 是硬上限；perf / bench / manual / pgo 才要 6h。
+    # 职能套件分片后实测 ~28min（x86_64 e2e 片最重），40 是硬上限；
+    # perf / bench / manual / pgo 才要 6h。
     # `--deadline-minutes` 比它小 5 分钟（见 `Run unified tests`），到点自己收尾。
-    timeout-minutes: ${{ (inputs.suite == 'all' || inputs.suite == 'nightly' || inputs.suite == 'pr' || inputs.suite == 'release' || inputs.suite == 'unit' || inputs.suite == 'smoke' || inputs.suite == 'e2e') && 35 || 360 }}
+    timeout-minutes: ${{ (inputs.suite == 'all' || inputs.suite == 'nightly' || inputs.suite == 'pr' || inputs.suite == 'release' || inputs.suite == 'unit' || inputs.suite == 'smoke' || inputs.suite == 'e2e') && 40 || 360 }}
     strategy:
       fail-fast: false
       matrix:
@@ -290,7 +291,7 @@ jobs:
                   exit 4
                   ;;
               esac
-              budget=30
+              budget=35
               ;;
             pr|release|unit|smoke|e2e)
               if [[ "$suite" == "pr" || "$suite" == "release" ]]; then
@@ -298,7 +299,7 @@ jobs:
               else
                 args+=(--category "$suite")
               fi
-              budget=30
+              budget=35
               ;;
             manual) args+=(--tier manual) ;;
             bench|perf|pgo) args+=(--category "$suite") ;;
@@ -307,7 +308,7 @@ jobs:
               exit 4
               ;;
           esac
-          # 30/330 是**整轮**预算（run.sh 的 --deadline-minutes）：到点后剩余条目写 skip、
+          # 35/330 是**整轮**预算（run.sh 的 --deadline-minutes）：到点后剩余条目写 skip、
           # 报告与注解照常产出。job 的 timeout-minutes 比它大 5 分钟当硬兜底。
           args+=(--deadline-minutes "$budget")
           # 跟 latest，不按锁：`--fetch` 本身就是 releases/latest。上游 xn 在

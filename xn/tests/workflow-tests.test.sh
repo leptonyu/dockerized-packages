@@ -70,7 +70,7 @@ absent "不再 --all（会把 perf/bench 一起拉起来）" 'args+=(--all)'
 has "tier → --tier" 'args+=(--tier "$suite")'
 has "category → --category" 'args+=(--category "$suite")'
 has "整轮预算 --deadline-minutes" 'args+=(--deadline-minutes "$budget")'
-has "职能套件预算 30min" 'budget=30'
+has "职能套件预算 35min" 'budget=35'
 # 上游 xn 已把 `--fetch` 的语义改成 releases/latest，并删掉 `--fetch-latest`
 # 别名；传旧名不属于任何已知选项，会被 run.sh 当透传参数直接退 4
 # （run 44530118800：两条 arch 腿都是「透传参数只允许配一个 <id>」）。
@@ -88,8 +88,8 @@ has "smoke / pgo 只起 Linux 腿" "inputs.suite == 'smoke' || inputs.suite == '
 has "matrix include 用 fromJSON 解成数组" 'include: ${{ fromJSON('
 has "matrix 带 shard" '"shard":"core"'
 has "matrix 带 e2e 片" '"shard":"e2e"'
-# 职能套件分片后实测 ~25min，35 是硬上限；perf / bench / manual / pgo 才要 6h。
-has "职能 35min / 其余 360min" '&& 35 || 360'
+# 职能套件分片后实测 ~28min，40 是硬上限；perf / bench / manual / pgo 才要 6h。
+has "职能 40min / 其余 360min" '&& 40 || 360'
 absent "没有照抄 self-hosted 的 1440" 'timeout-minutes: 1440'
 absent "没有照抄 self-hosted runner 标签" 'runs-on: [self-hosted'
 has "本仓库离线测试仍跑" 'xn/tests/run-all.sh'
