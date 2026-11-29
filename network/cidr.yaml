@@ -167,7 +167,7 @@ pipeline:
             - "AS23816"   # Yahoo
             - "AS36040"   # Youtube
             - "AS36561"   # Youtube
-          cc_exclude: [CN]
+          cc-exclude: [CN]
       - source: aws
         aws:
           exclude-region: cn
