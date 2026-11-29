@@ -2,6 +2,7 @@
 # 离线自测「测试 XN」workflow（.github/workflows/xn-tests.yml）：
 #   1) suite 菜单与上游 `../rust/xn` 的 test.yml 一致（all + 4 tier + 6 category）；
 #   2) 调用上游统一入口 `run.sh`（check / doctor / list / run），不是旧的 `all.sh`；
+#      suite=all 只跑职能套件（unit+smoke / e2e 分片），不拉 perf / bench；
 #   3) 全套口径有硬检查（Detect full test suite / Verify full-suite coverage）；
 #   4) pgo suite 先编 build-tuned 再跑；报告 / artifact 步骤齐全。
 #
@@ -59,9 +60,17 @@ has "registry / catalog 自检" 'scripts/test/run.sh check'
 has "本机可跑性清单" 'scripts/test/run.sh doctor'
 has "全量清点（--json）" 'scripts/test/run.sh list --json'
 has "统一执行入口" 'scripts/test/run.sh run "${args[@]}"'
-has "all → --all" 'all) args+=(--all) ;;'
-has "tier → --tier" 'pr|nightly|release|manual) args+=(--tier "$suite") ;;'
-has "category → --category" 'unit|smoke|e2e|bench|perf|pgo) args+=(--category "$suite") ;;'
+# suite=all / nightly 不再 `--all`：hosted runner 上会把 61 条 tier=manual 的
+# perf/bench 测量台一起拉起来（单条 timeout 30–60min，跑不完 6h），run 46223085780 /
+# 46243966931 两轮都是 2h+ 后被红/取消。现在按 shard 分片跑职能套件。
+has "all/nightly 走分片" 'all|nightly)'
+has "core 片 = unit + smoke" 'core) args+=(--category unit --category smoke) ;;'
+has "e2e 片 = e2e" 'e2e) args+=(--category e2e) ;;'
+absent "不再 --all（会把 perf/bench 一起拉起来）" 'args+=(--all)'
+has "tier → --tier" 'args+=(--tier "$suite")'
+has "category → --category" 'args+=(--category "$suite")'
+has "整轮预算 --deadline-minutes" 'args+=(--deadline-minutes "$budget")'
+has "职能套件预算 30min" 'budget=30'
 # 上游 xn 已把 `--fetch` 的语义改成 releases/latest，并删掉 `--fetch-latest`
 # 别名；传旧名不属于任何已知选项，会被 run.sh 当透传参数直接退 4
 # （run 44530118800：两条 arch 腿都是「透传参数只允许配一个 <id>」）。
@@ -76,9 +85,11 @@ has "按 RUNNER_OS 区分" 'if [[ "$RUNNER_OS" == "Linux" ]]'
 has "smoke / pgo 只起 Linux 腿" "inputs.suite == 'smoke' || inputs.suite == 'pgo'"
 # matrix.include 要数组；表达式本身返回 JSON 字符串，少了 fromJSON 会在展开 job 图时
 # 直接失败（44483912654：repo tests 正常、upstream job 没被创建）。
-has "matrix include 用 fromJSON 解成数组" \
-	"include: \${{ fromJSON((inputs.suite == 'smoke' || inputs.suite == 'pgo')"
-has "hosted 6h 上限（不是上游 1440）" 'timeout-minutes: 360'
+has "matrix include 用 fromJSON 解成数组" 'include: ${{ fromJSON('
+has "matrix 带 shard" '"shard":"core"'
+has "matrix 带 e2e 片" '"shard":"e2e"'
+# 职能套件分片后实测 ~25min，35 是硬上限；perf / bench / manual / pgo 才要 6h。
+has "职能 35min / 其余 360min" '&& 35 || 360'
 absent "没有照抄 self-hosted 的 1440" 'timeout-minutes: 1440'
 absent "没有照抄 self-hosted runner 标签" 'runs-on: [self-hosted'
 has "本仓库离线测试仍跑" 'xn/tests/run-all.sh'
@@ -100,7 +111,8 @@ has "unified 失败时只告警（不掩盖首错）" 'RUN_OUTCOME: ${{ steps.un
 
 printf '\n== 6) 报告与 artifact\n'
 has "汇总原文进 job 日志" 'target/test-runs/last-report.md'
-has "汇总打包再传" 'xn-test-logs-${{ inputs.suite }}-${{ matrix.arch }}.tar.gz'
+has "汇总打包再传（带 shard）" \
+	'xn-test-logs-${{ inputs.suite }}-${{ matrix.arch }}-${{ matrix.shard }}.tar.gz'
 has "上传 artifact" 'uses: actions/upload-artifact'
 
 if [[ "$fail" -ne 0 ]]; then

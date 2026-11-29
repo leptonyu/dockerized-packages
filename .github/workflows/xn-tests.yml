@@ -2,14 +2,26 @@ name: XN CI
 run-name: "测试 XN（${{ inputs.suite }}）"
 
 # 上游 `leptonyu/xn` 的统一测试入口（`.github/workflows/test.yml`）在本仓库的镜像：
-# **菜单、步骤、调用方式都相同**，只把「self-hosted Alpine + root」换成 GitHub hosted
-# runner，并额外跑本仓库自己的离线测试。
+# **菜单、步骤、调用方式都对齐**，把「self-hosted Alpine + root」换成 GitHub hosted
+# runner，并额外跑本仓库自己的离线测试；`suite=all` 的口径按 hosted 的时间上限收窄
+# （只跑职能套件，见下面「suite 语义」）。
 #
-# suite 语义与上游 test.yml 一字不差（见 scripts/test/registry.toml）：
+# suite 语义（见 scripts/test/registry.toml）：
 #   nightly / pr / release / manual → `run.sh run --tier <tier>`
 #   unit / smoke / e2e / bench / perf / pgo → `run.sh run --category <category>`
-#   all → `run.sh run --all`（registry 里所有 active 条目；**按上游口径不含 pgo**）
+#   all → **只跑职能套件**：`unit` + `smoke` + `e2e`（上游 test.yml 的 all 是全部
+#         active 条目，不含 pgo）。**刻意不含 perf / bench**：这两类都是 tier=manual
+#         的测量项（63 条、单条 timeout 30–60 分钟），hosted runner 上跑一轮要 5h+，
+#         永远塞不进 job 上限 —— 2026-11-29 的 run 46223085780 就是这样被手动取消的。
+#         要测性能/基准就显式选 perf / bench，它们在 Linux 腿上单独跑。
 #   pgo 会先 `build-tuned.sh` 编出 control + 优化产物，再跑 `--category pgo`。
+#
+# **时间预算**（这次 run 的教训）：
+#   * all / nightly 按 category 分两个**并行 job**：`core`（unit+smoke）与 `e2e`；
+#     职能套件从串行 ~35min 降到 ~25min 墙钟，hosted 上不会贴着上限。
+#   * 每个 job 都传 `--deadline-minutes`（职能 30 / 其余 330），比 `timeout-minutes`
+#     小 5 分钟：到点后未执行的条目写 `skip`、报告与 ::error:: 注解照常产出，不再
+#     出现「job 被硬杀、last-report.md / 注解全丢」。
 #
 # 与上游 test.yml 的**刻意差异**（都是 hosted runner 的约束，不是口径差异）：
 #   * 上游跑在 `[self-hosted, linux, xn-nightly]` + `XN_TEST_ENV=raw-linux`（Alpine、root）；
@@ -24,7 +36,9 @@ run-name: "测试 XN（${{ inputs.suite }}）"
 #     fixtures.lock.toml 钉的是 dockerized-packages 的日期 tag（vYYYYMMDD），那个 release
 #     会重建 / 消失，按锁直接 404；latest 的字节仍用同一次 release 的 .sha256sum 校验，
 #     实际 sha 记进 result.json 的 inputs.fixtures。
-#   * 上游 job 超时 1440min（self-hosted 上限），hosted 单 job 上限 6h，所以固定 360min。
+#   * 上游 job 超时 1440min（self-hosted 上限）。本仓库的职能套件固定
+#     `timeout-minutes: 35`（分片后实测 ~25min）；perf / bench / manual / pgo 才用
+#     360min，并各自带 330min 的全局 deadline。
 #   * 额外一个 `repo tests` job 跑本仓库 `xn/tests/run-all.sh`（上游没有这部分）。
 #   * 上游 `target/test-runs` 直接传 artifact；本仓库 public，日志先打包成 tar.gz 再传。
 #
@@ -40,7 +54,7 @@ on:
       suite:
         description: >-
           nightly/pr/release/manual=按档位跑；unit/smoke/e2e/bench/perf/pgo=按类目跑
-          （pgo 会先编 PGO 再跑 compare）；all=全部职能条目（不含 pgo）
+          （pgo 会先编 PGO 再跑 compare）；all=职能套件 unit+smoke+e2e（不含 perf/bench/pgo）
         type: choice
         required: true
         default: all
@@ -60,6 +74,10 @@ on:
         description: "失败后继续跑完（结果仍按最差状态退出）"
         type: boolean
         default: true
+      xn_ref:
+        description: "上游 leptonyu/xn 的 ref（默认 main；验证分支时填分支名）"
+        type: string
+        default: main
 
 permissions:
   contents: read
@@ -90,21 +108,28 @@ jobs:
         run: bash ./xn/tests/run-all.sh
 
   upstream:
-    name: upstream (${{ matrix.arch }})
+    name: upstream (${{ matrix.arch }} · ${{ matrix.shard }})
     runs-on: ${{ matrix.runner }}
-    # hosted runner 单 job 硬上限 6h；上游 test.yml 的 1440min 是 self-hosted 才有的。
-    timeout-minutes: 360
+    # 职能套件分片后实测 ~25min，35 是硬上限；perf / bench / manual / pgo 才要 6h。
+    # `--deadline-minutes` 比它小 5 分钟（见 `Run unified tests`），到点自己收尾。
+    timeout-minutes: ${{ (inputs.suite == 'all' || inputs.suite == 'nightly' || inputs.suite == 'pr' || inputs.suite == 'release' || inputs.suite == 'unit' || inputs.suite == 'smoke' || inputs.suite == 'e2e') && 35 || 360 }}
     strategy:
       fail-fast: false
       matrix:
-        # smoke（5 条 eBPF）和 pgo（build-tuned + compare）都只在 Linux 上有意义；
-        # 其余 suite 加上 macOS 腿，至少把 unit / bench 的 aarch64 覆盖上。
+        # `all` / `nightly` 拆 core（unit+smoke）与 e2e 两片；其余 suite 单片 `all`。
+        # smoke（5 条 eBPF）和 pgo（build-tuned + compare）只跑 Linux；perf / bench
+        # 仍保留 macOS 腿（`perf.p1` 就登记在 macos-aarch64）。
         # 必须是 fromJSON(...)：表达式返回的是 JSON **字符串**，matrix.include 要的是
-        # 数组；少了这一层，GitHub 在展开 job 图时直接失败（本次 run 就是 repo tests
-        # 正常、upstream job 根本没被创建）。
-        include: ${{ fromJSON((inputs.suite == 'smoke' || inputs.suite == 'pgo')
-          && '[{"runner":"ubuntu-24.04","arch":"x86_64"}]'
-          || '[{"runner":"ubuntu-24.04","arch":"x86_64"},{"runner":"macos-15","arch":"aarch64"}]') }}
+        # 数组；少了这一层，GitHub 在展开 job 图时直接失败（run 44483912654 的教训）。
+        include: ${{ fromJSON(
+          ((inputs.suite == 'smoke' || inputs.suite == 'pgo')
+            && '[{"runner":"ubuntu-24.04","arch":"x86_64","shard":"all"}]')
+          || ((inputs.suite == 'all' || inputs.suite == 'nightly')
+            && '[{"runner":"ubuntu-24.04","arch":"x86_64","shard":"core"},{"runner":"ubuntu-24.04","arch":"x86_64","shard":"e2e"},{"runner":"macos-15","arch":"aarch64","shard":"core"},{"runner":"macos-15","arch":"aarch64","shard":"e2e"}]')
+          || '[{"runner":"ubuntu-24.04","arch":"x86_64","shard":"all"},{"runner":"macos-15","arch":"aarch64","shard":"all"}]') }}
+    env:
+      # 分片标签给后面所有步骤用（coverage / artifact 命名）。
+      SHARD: ${{ matrix.shard }}
     steps:
       - name: Check XN_REPO_TOKEN
         env:
@@ -118,7 +143,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: leptonyu/xn
-          ref: main
+          ref: ${{ inputs.xn_ref || 'main' }}
           token: ${{ secrets.XN_REPO_TOKEN }}
           fetch-depth: 1
           persist-credentials: false
@@ -128,8 +153,8 @@ jobs:
           {
             echo "### xn-tests"
             echo ""
-            echo "- suite: \`${{ inputs.suite }}\` · keep_going: \`${{ inputs.keep_going }}\` · arch: \`${{ matrix.arch }}\`"
-            echo "- commit: \`$sha\` · subject: $(git log -1 --format=%s)"
+            echo "- suite: \`${{ inputs.suite }}\` · keep_going: \`${{ inputs.keep_going }}\` · arch: \`${{ matrix.arch }}\` · shard: \`${{ matrix.shard }}\`"
+            echo "- xn ref: \`${{ inputs.xn_ref || 'main' }}\` · commit: \`$sha\` · subject: $(git log -1 --format=%s)"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Install Rust (rust-toolchain.toml)
         run: |
@@ -139,6 +164,12 @@ jobs:
           rustup component add --toolchain "$toolchain" clippy rustfmt
       - name: Install cargo-nextest
         uses: taiki-e/install-action@nextest
+      - name: Install perf tools
+        # hosted runner 没装 iperf3：`perf.b0` / `perf.t*` / `perf.g*` 直接
+        # FileNotFoundError。只给显式选 perf / bench / manual 的 run 装（职能套件
+        # 已不含这两类）。
+        if: runner.os == 'Linux' && (inputs.suite == 'perf' || inputs.suite == 'bench' || inputs.suite == 'manual')
+        run: sudo apt-get update && sudo apt-get install -y iperf3 socat
       # 与上游 test.yml 完全一致的两步：registry / catalog 自检 + 本机可跑性清单。
       - name: Check registry and catalog
         run: |
@@ -147,12 +178,15 @@ jobs:
       # 全套口径的**第一道检查**：registry 里出现的每个 category / tier 都必须在本
       # workflow 的 suite 菜单里有对应入口。上游新增一类而这里没跟进 → 直接红。
       - name: Detect full test suite
+        env:
+          SUITE: ${{ inputs.suite }}
         run: |
           set -euo pipefail
           scripts/test/run.sh list --json > "$RUNNER_TEMP/registry.json"
           python3 - "$RUNNER_TEMP/registry.json" "$GITHUB_STEP_SUMMARY" <<'PY'
           import collections
           import json
+          import os
           import sys
 
           entries = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -163,6 +197,11 @@ jobs:
           # 本 workflow 的 suite 菜单 = 上游 test.yml 的 suite 菜单。
           want_cats = ["unit", "smoke", "e2e", "bench", "perf", "pgo"]
           want_tiers = ["pr", "nightly", "release", "manual"]
+
+          # suite=all 在本仓库 = **职能套件**（unit+smoke+e2e），刻意不含 perf/bench：
+          # 这两类在 hosted runner 上跑不完（见文件头）。上游新增/改名职能类目时这里红。
+          suite = os.environ.get("SUITE", "all")
+          functional = ["unit", "smoke", "e2e"]
 
           unknown = [c for c in cats if c not in want_cats]
           missing = [c for c in want_cats if c not in cats]
@@ -178,13 +217,25 @@ jobs:
                   row = [counts.get((c, t), 0) for t in want_tiers]
                   out.write("| `%s` | %s | %d |\n" % (
                       c, " | ".join(str(n) for n in row), sum(row)))
-              out.write("\n- active 条目合计：**%d**（`suite=all` 跑 %d 条，按上游口径不含 pgo）\n"
-                        % (len(active), sum(1 for e in active if e["category"] != "pgo")))
+              out.write("\n- active 条目合计：**%d**；`suite=all` 只跑职能套件 "
+                        "`%s` 共 **%d** 条（perf / bench / pgo 用显式 suite）\n"
+                        % (len(active), "+".join(functional),
+                           sum(1 for e in active if e["category"] in functional)))
 
           print("registry category：%s" % ", ".join(cats))
           print("registry tier    ：%s" % ", ".join(tiers))
-          print("active 条目      ：%d（suite=all 跑 %d 条）" % (
-              len(active), sum(1 for e in active if e["category"] != "pgo")))
+          print("active 条目      ：%d（suite=%s 跑 %d 条）" % (
+              len(active), suite,
+              sum(1 for e in active if e["category"] in functional)
+              if suite == "all" else len(active)))
+
+          if suite == "all":
+              non_fn = sorted(c for c in cats if c not in functional)
+              if non_fn != ["bench", "perf", "pgo"]:
+                  print("::error::suite=all 的职能套件口径变了：registry 里非职能类目 = %s"
+                        "（期望 bench / perf / pgo）；同步 xn-tests.yml 的 all 与 "
+                        "../rust/xn/.github/workflows/test.yml" % non_fn)
+                  sys.exit(1)
 
           if unknown or missing or unknown_t or missing_t:
               print("::error::上游 registry 与本 workflow 的 suite 菜单不一致；"
@@ -220,19 +271,45 @@ jobs:
         env:
           SUITE: ${{ inputs.suite }}
           KEEP_GOING: ${{ inputs.keep_going }}
+          SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
           suite="$SUITE"
+          shard="${SHARD:-all}"
+          budget=330
           args=()
           case "$suite" in
-            all) args+=(--all) ;;
-            pr|nightly|release|manual) args+=(--tier "$suite") ;;
-            unit|smoke|e2e|bench|perf|pgo) args+=(--category "$suite") ;;
+            all|nightly)
+              # 职能套件分两片；`all` 与 `nightly` 的差别只在 tier 过滤。
+              [[ "$suite" == "nightly" ]] && args+=(--tier nightly)
+              case "$shard" in
+                core) args+=(--category unit --category smoke) ;;
+                e2e) args+=(--category e2e) ;;
+                *)
+                  echo "::error::suite=$suite 需要 shard=core|e2e（拿到 $shard）"
+                  exit 4
+                  ;;
+              esac
+              budget=30
+              ;;
+            pr|release|unit|smoke|e2e)
+              if [[ "$suite" == "pr" || "$suite" == "release" ]]; then
+                args+=(--tier "$suite")
+              else
+                args+=(--category "$suite")
+              fi
+              budget=30
+              ;;
+            manual) args+=(--tier manual) ;;
+            bench|perf|pgo) args+=(--category "$suite") ;;
             *)
               echo "::error::unknown suite: $suite"
               exit 4
               ;;
           esac
+          # 30/330 是**整轮**预算（run.sh 的 --deadline-minutes）：到点后剩余条目写 skip、
+          # 报告与注解照常产出。job 的 timeout-minutes 比它大 5 分钟当硬兜底。
+          args+=(--deadline-minutes "$budget")
           # 跟 latest，不按锁：`--fetch` 本身就是 releases/latest。上游 xn 在
           # 8fc4892d「dlc 改跟 latest」时一并删掉了 `--fetch-latest` 别名，传旧名
           # 会被 run.sh 当透传参数直接退 4（run 44530118800 两条 arch 腿都这样红）。
@@ -285,30 +362,44 @@ jobs:
         if: always()
         env:
           SUITE: ${{ inputs.suite }}
+          SHARD: ${{ matrix.shard }}
           RUN_OUTCOME: ${{ steps.unified.outcome }}
         run: |
           set -euo pipefail
-          if [ ! -d target/test-runs ] || [ ! -f target/test-runs/last-report.md ]; then
-            echo "没有 target/test-runs（unified 没跑到汇总）；跳过覆盖校验"
+          # 两个条件分开报：只有 last-report.md 缺失时原来的文案会说「没有
+          # target/test-runs」，把「跑了但没汇总」误报成「一条都没跑」。
+          if [ ! -d target/test-runs ]; then
+            echo "没有 target/test-runs（unified 一条都没跑起来）；跳过覆盖校验"
+            exit 0
+          fi
+          if [ ! -f target/test-runs/last-report.md ]; then
+            echo "有 target/test-runs 但没有 last-report.md（unified 被硬杀 / 没跑到汇总）；跳过覆盖校验"
             exit 0
           fi
           scripts/test/run.sh list --json > "$RUNNER_TEMP/registry.json"
-          python3 - "$RUNNER_TEMP/registry.json" "$SUITE" "$RUN_OUTCOME" <<'PY'
+          python3 - "$RUNNER_TEMP/registry.json" "$SUITE" "$RUN_OUTCOME" "$SHARD" <<'PY'
           import collections
           import glob
           import json
           import sys
 
           entries = json.load(open(sys.argv[1], encoding="utf-8"))
-          suite, outcome = sys.argv[2], sys.argv[3]
+          suite, outcome, shard = sys.argv[2], sys.argv[3], sys.argv[4]
           active = [e for e in entries if e.get("status") == "active"]
 
           if suite == "all":
-              expected = [e for e in active if e["category"] != "pgo"]
+              expected = [e for e in active
+                          if e["category"] in ("unit", "smoke", "e2e")]
           elif suite in ("pr", "nightly", "release", "manual"):
               expected = [e for e in active if e["tier"] == suite]
           else:
               expected = [e for e in active if e["category"] == suite]
+          # 分片：core = unit+smoke，e2e = e2e。`all` / `nightly` 必带分片。
+          if suite in ("all", "nightly") and shard in ("core", "e2e"):
+              if shard == "core":
+                  expected = [e for e in expected if e["category"] in ("unit", "smoke")]
+              else:
+                  expected = [e for e in expected if e["category"] == "e2e"]
           expected_ids = {e["id"] for e in expected}
 
           actual = {}
@@ -324,8 +415,8 @@ jobs:
           missing = sorted(expected_ids - set(actual))
           extra = sorted(set(actual) - expected_ids)
           statuses = collections.Counter(actual.values())
-          print("suite=%s：registry 应跑 %d 条，实际产出结果 %d 条（%s）" % (
-              suite, len(expected_ids), len(actual),
+          print("suite=%s%s：registry 应跑 %d 条，实际产出结果 %d 条（%s）" % (
+              suite, ("/"+shard) if shard else "", len(expected_ids), len(actual),
               "，".join("%s=%d" % kv for kv in sorted(statuses.items())) or "无"))
 
           def show(ids, limit=12):
@@ -361,7 +452,7 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          out="xn-test-logs-${{ inputs.suite }}-${{ matrix.arch }}.tar.gz"
+          out="xn-test-logs-${{ inputs.suite }}-${{ matrix.arch }}-${{ matrix.shard }}.tar.gz"
           if [ ! -d target/test-runs ]; then
             echo "没有 target/test-runs，跳过打包"
             exit 0
@@ -375,7 +466,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: xn-test-logs-${{ inputs.suite }}-${{ matrix.arch }}
-          path: xn-test-logs-${{ inputs.suite }}-${{ matrix.arch }}.tar.gz
+          name: xn-test-logs-${{ inputs.suite }}-${{ matrix.arch }}-${{ matrix.shard }}
+          path: xn-test-logs-${{ inputs.suite }}-${{ matrix.arch }}-${{ matrix.shard }}.tar.gz
           if-no-files-found: warn
           retention-days: 14
