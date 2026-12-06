@@ -15,6 +15,11 @@
 # 解压并把 active cidr/*.txt 拼到 .cache/scanners/all.txt，pipeline 的
 # source: file (name: scanners) 读入后完成 block_all 合并和 block shrink。
 #
+# github 的 /meta 匿名限流只有 60 次/小时/IP，CI 共享出口经常 403；本脚本先用
+# GITHUB_TOKEN（或 GH_TOKEN）预取到 $XDG_CACHE_HOME/cidr/github-meta.json（TTL
+# 12h），失败时沿用旧缓存，再落一份到 .cache/github/meta.json。cidr.yaml 里
+# github 因此是本地 JSON 源，不再走 cidr 自己的网络缓存。
+#
 # 用法：
 #   ./gen.sh                # 生成八份
 #   ./gen.sh block          # xn_block.txt + xn_block_orig.txt + xn_block_all.txt
@@ -36,6 +41,10 @@ cd "$ROOT"
 CIDR="${CIDR:-cidr}"
 PIPELINE="${PIPELINE:-$ROOT/cidr.yaml}"
 SCANNERS_URL="${SCANNERS_URL:-https://codeload.github.com/OpenFilters/internet-scanners/tar.gz/refs/heads/main}"
+GITHUB_META_URL="${GITHUB_META_URL:-https://api.github.com/meta}"
+# github meta 的缓存 TTL（分钟）。和 cidr.yaml 的 cache_max_age: 12h 对齐；
+# github 变成本地 JSON 源后，这个 TTL 由本脚本负责。
+GITHUB_META_TTL_MIN="${GITHUB_META_TTL_MIN:-720}"
 TARGET="${1:-all}"
 
 # 下限只用来发现「源没拉到 / 生成空了」这类事故，不追求贴近当前条数
@@ -86,6 +95,10 @@ usage: ./gen.sh [all|block|block_all|cn|fake|us|vpn|allow|check]
   CIDR              cidr CLI 的路径或命令名（默认 cidr）
   PIPELINE          pipeline yaml（默认本目录 cidr.yaml）
   IPINFO_TOKEN      ipinfo 的 token；country_asn 缓存不存在/过期时需要
+  GITHUB_TOKEN      GitHub token（GH_TOKEN 亦可）；github meta 认证后限额 5000/h，
+                    不设则匿名 60/h，403 时回退旧缓存
+  GITHUB_META_URL   github meta 地址（默认 https://api.github.com/meta；可指镜像）
+  GITHUB_META_TTL_MIN  github meta 缓存 TTL，分钟（默认 720 = 12h）
   XDG_CACHE_HOME    cidr 缓存根目录（默认 ~/.cache；不可写时退回 ./.cache）
   SCANNERS_URL      internet-scanners 的 tarball URL（默认 codeload 的 main）
   SCANNERS_TARBALL  本地 tarball；设置后不再下载（离线/固定快照用）
@@ -246,6 +259,67 @@ prepare_scanners() {
 	echo "gen.sh: scanners = ${files} 个 active cidr 文件 → $dest" >&2
 }
 
+# 预取 github meta 并落到 <target>/.cache/github/meta.json（cidr.yaml 的本地 JSON 源）。
+#
+# 为什么不交给 cidr：内置 github 源不读 token，匿名 60 次/小时/IP，CI 共享出口
+# 经常 403，而且失败是硬错误、直接中断整条 pipeline。这里：
+#   * 有 GITHUB_TOKEN/GH_TOKEN 就带 Authorization（限额 5000/h）；
+#   * TTL 内命中缓存、完全不发请求；
+#   * 403/超时/内容异常时沿用旧缓存并告警，只有「没缓存又拉不到」才失败。
+prepare_github() {
+	local target="$1" cache dest ok
+
+	case "$GITHUB_META_TTL_MIN" in
+		'' | *[!0-9]*) die "GITHUB_META_TTL_MIN 必须是正整数（分钟）：${GITHUB_META_TTL_MIN}" ;;
+	esac
+	[ "$GITHUB_META_TTL_MIN" -ge 1 ] || die "GITHUB_META_TTL_MIN 必须 ≥ 1：${GITHUB_META_TTL_MIN}"
+
+	cache="$XDG_CACHE_HOME/cidr/github-meta.json"
+	mkdir -p "$(dirname "$cache")"
+
+	# 兼容旧的内置 github 源缓存（~/.cache/cidr/github，v7 及以前由 cidr 写）。
+	# 新文件还没有时拿它当种子：保留 mtime，仍按 TTL 判断；升级后第一次跑即使
+	# 正好 403，也能回退到这份缓存，而不是冷启动失败。
+	if [ ! -f "$cache" ] && [ -s "$XDG_CACHE_HOME/cidr/github" ] &&
+		grep -q '"hooks"' "$XDG_CACHE_HOME/cidr/github"; then
+		cp -p "$XDG_CACHE_HOME/cidr/github" "$cache"
+	fi
+
+	# 缓存新鲜（TTL 内）：直接复用，不打 GitHub
+	if [ ! -f "$cache" ] || [ -z "$(find "$cache" -mmin -"$GITHUB_META_TTL_MIN" -print -quit)" ]; then
+		command -v curl >/dev/null 2>&1 || die "找不到 curl"
+
+		# 先写 .part，只有 curl 完整成功才改名：中断/超时不会拿半截 JSON 覆盖缓存
+		rm -f "$cache.part"
+		ok=1
+		if [ -z "${GITHUB_TOKEN:-${GH_TOKEN:-}}" ]; then
+			echo "gen.sh: 未设置 GITHUB_TOKEN/GH_TOKEN；github meta 走匿名限流（60 次/小时/IP）" >&2
+			curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 60 \
+				-H 'Accept: application/vnd.github+json' \
+				"$GITHUB_META_URL" -o "$cache.part" || ok=0
+		else
+			curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 60 \
+				-H 'Accept: application/vnd.github+json' \
+				-H "Authorization: Bearer ${GITHUB_TOKEN:-${GH_TOKEN:-}}" \
+				"$GITHUB_META_URL" -o "$cache.part" || ok=0
+		fi
+
+		# 200 也可能是错误页/被劫持；缺 hooks 就当内容不对
+		if [ "$ok" -eq 1 ] && grep -q '"hooks"' "$cache.part"; then
+			mv "$cache.part" "$cache"
+		else
+			rm -f "$cache.part"
+			[ -f "$cache" ] ||
+				die "下载 github meta 失败：${GITHUB_META_URL}（可设 GITHUB_TOKEN/GH_TOKEN 提高限额，或 GITHUB_META_URL 指到镜像）"
+			echo "gen.sh: 下载 github meta 失败，沿用旧缓存 ${cache}" >&2
+		fi
+	fi
+
+	dest="$target/.cache/github/meta.json"
+	mkdir -p "$(dirname "$dest")"
+	cp "$cache" "$dest"
+}
+
 do_check() {
 	local out rc=0 f
 	new_work
@@ -253,6 +327,7 @@ do_check() {
 	mkdir -p "$out"
 
 	echo "gen.sh: 在 $out 重新生成并对比" >&2
+	prepare_github "$out"
 	prepare_scanners "$out"
 	run_cidr "$out" "block_all,block_orig,block,cn_us,fake,xn_us,xn_vpn,allow"
 
@@ -280,6 +355,8 @@ do_check() {
 	exit "$rc"
 }
 
+NEED_GITHUB=0
+
 case "$TARGET" in
 	-h | --help | help)
 		usage
@@ -289,6 +366,7 @@ case "$TARGET" in
 		OUTPUTS="block_all,block_orig,block,cn_us,fake,xn_us,xn_vpn,allow"
 		FILES=(xn_block.txt xn_block_orig.txt xn_block_all.txt xn_cn.txt xn_fake.txt xn_us.txt xn_vpn.txt xn_allow.txt)
 		NEED_SCANNERS=1
+		NEED_GITHUB=1
 		;;
 	block | block_all)
 		OUTPUTS="block_all,block_orig,block"
@@ -299,6 +377,8 @@ case "$TARGET" in
 		OUTPUTS="cn_us"
 		FILES=(xn_cn.txt)
 		NEED_SCANNERS=0
+		# cn_us = cn ∩ us，拉 us 时会用到 github
+		NEED_GITHUB=1
 		;;
 	fake)
 		OUTPUTS="fake"
@@ -309,11 +389,14 @@ case "$TARGET" in
 		OUTPUTS="xn_us"
 		FILES=(xn_us.txt)
 		NEED_SCANNERS=0
+		NEED_GITHUB=1
 		;;
 	vpn)
 		OUTPUTS="xn_vpn"
 		FILES=(xn_vpn.txt)
 		NEED_SCANNERS=0
+		# xn_vpn → xn_us → us，同样用到 github
+		NEED_GITHUB=1
 		;;
 	allow)
 		OUTPUTS="allow"
@@ -335,6 +418,10 @@ esac
 resolve_cidr
 resolve_pipeline
 setup_cache
+
+if [ "$NEED_GITHUB" -eq 1 ]; then
+	prepare_github "$ROOT"
+fi
 
 if [ "$NEED_SCANNERS" -eq 1 ]; then
 	prepare_scanners "$ROOT"

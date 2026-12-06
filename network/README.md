@@ -149,11 +149,26 @@ IPINFO_TOKEN=... ./gen.sh all
 SCANNERS_TARBALL=/path/to/internet-scanners.tar.gz ./gen.sh block
 ```
 
+`github` 源（`https://api.github.com/meta`）匿名只有 **60 次/小时/IP**，CI 的共享
+出口很容易 403。`gen.sh` 会先用 `GITHUB_TOKEN`（或 `GH_TOKEN`）预取到
+`~/.cache/cidr/github-meta.json`，TTL 12h（`GITHUB_META_TTL_MIN` 可调）；403 /
+超时 / 内容异常时沿用旧缓存并告警，只有「没缓存又拉不到」才失败。`cidr.yaml` 里
+`github` 因此是本地 JSON 源（`.cache/github/meta.json`），不再由 cidr 直接联网：
+
+```bash
+GITHUB_TOKEN=... ./gen.sh us
+```
+
+不设 token 也能跑，但仍受匿名限流；只要之前成功拉过一次，403 就不会再中断生成。
+旧的 `~/.cache/cidr/github`（v7 及以前 cidr 写的内置缓存）会在新缓存不存在时自动
+当种子用，所以升级后第一次跑不会因为一次 403 就冷启动失败。
+`GITHUB_META_URL` 可以指到镜像（离线测试也可以指 `file://`）。
+
 `scanners` 是 `source: file`：每次运行全量重读 `.cache/scanners/all.txt`，不参与
 `cache_max_age` 的 12h 缓存；scanner tarball 本身每次由 `gen.sh` 下载（或从
 `SCANNERS_TARBALL` 复制）。
 
-`cidr` 把源缓存在 `~/.cache/cidr/`，TTL 由 [`cidr.yaml`](cidr.yaml) 的
+`cidr` 把其余源缓存在 `~/.cache/cidr/`，TTL 由 [`cidr.yaml`](cidr.yaml) 的
 `cache_max_age: 12h` 决定（只看文件 mtime，没有 ETag/If-Modified-Since）。本机
 `~/.cache` 不可写（例如沙箱）时，`gen.sh` 会退回 `network/.cache/`；也可以用
 `XDG_CACHE_HOME` 显式指定。这个回退目录已在 `.gitignore` 里。
@@ -165,10 +180,10 @@ SCANNERS_TARBALL=/path/to/internet-scanners.tar.gz ./gen.sh block
 1. `dns`：跑 `./network/dns/gen.sh all` 生成 DNS/AdGuard 制品（`dlc.dat` /
    `apple.conf` / `filter_49`），建当天 tag/release 并上传 DNS 资产；
 2. `network`（`needs: dns`）：普通 `checkout`（不再需要 LFS），`actions/cache`
-   缓存 `~/.cache/cidr`；用 `secrets.IPINFO_TOKEN` 和 `secrets.XN_REPO_TOKEN` 跑
-   [`ci.sh`](ci.sh)——`ci.sh` 先用 `gh release download` 拉最新的 cidr，把每份
-   `.txt` 单独压成 `.xz`，release 上传八份 `.txt.xz` 和各自的 `.txt.xz.sha256sum`
-   （不打包 tar）。
+   缓存 `~/.cache/cidr`；用 `secrets.IPINFO_TOKEN`、`secrets.XN_REPO_TOKEN` 和
+   `secrets.GITHUB_TOKEN` 跑 [`ci.sh`](ci.sh)——`ci.sh` 先用 `gh release download`
+   拉最新的 cidr，把每份 `.txt` 单独压成 `.xz`，release 上传八份 `.txt.xz` 和
+   各自的 `.txt.xz.sha256sum`（不打包 tar）。
 
 缓存和 `cidr.yaml` 的 `cache_max_age: 12h` 对齐：key 是 **UTC 日期 + 12h 桶**，
 `restore-keys: cidr-src-` 取最近一份。同桶重跑命中缓存、不重复下载；隔天/换桶
@@ -208,6 +223,8 @@ network job 会先用 `gh release delete-asset` 清掉它们，再上传新的 `
 
 > CI 首次运行需要仓库 secret `IPINFO_TOKEN`；没有缓存又没有 token 时，
 > `country_asn` 源会失败。之后的运行即使 token 暂时缺失，也可以靠缓存完成。
+> `GITHUB_TOKEN`（Actions 自带）用来预取 github meta，避免匿名限流 403；
+> 不配也只是回退到旧缓存/匿名限额，生成不会因此中断。
 >
 > `cidr` 从 xn 的私有 release 下载，用的是和 xn 构建同一个仓库 secret
 > `XN_REPO_TOKEN`（[`xn.yml`](../.github/workflows/xn.yml) 里那个）。下载只需要

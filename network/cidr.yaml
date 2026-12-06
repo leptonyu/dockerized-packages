@@ -16,16 +16,39 @@
 # scanner 全部通过 source: file 进入 pipeline；gen.sh 只负责下载 tarball、解压并把
 # active cidr/*.txt 拼到 .cache/scanners/all.txt。zone probe 不迁。
 #
-# 内置源: country_asn, aws, github, google, cloudflare, private_ranges
+# 内置源: country_asn, aws, google, cloudflare, private_ranges（github 由下面的
+# 本地 JSON 源覆盖，见 source）。
 # Usage: cidr --pipeline=cidr.yaml [--pipeline-output=NAME] [--pipeline-list]
 #
 # 源缓存 TTL：~/.cache/cidr 里文件的 mtime 年龄超过它就重下（只看 mtime，没有
 # ETag / If-Modified-Since；命中就完全不发请求）。12h ⇒ 每天一次的 CI 必然重下、
 # 同日/同 12h 桶重跑命中；0s = 每次必重下，24h = 更省但可能晚一天。
+# github 不在这里管：它是 gen.sh 预取到 .cache/github/meta.json 的本地文件。
 cache_max_age: 12h
 
 # scanner 清单由 gen.sh 在运行前落盘；file source 每次运行全量重读、不进缓存。
 source:
+  # github 的 /meta 匿名限流只有 60 次/小时/IP，CI 共享出口经常 403。gen.sh 先用
+  # GITHUB_TOKEN/GH_TOKEN 预取到 ~/.cache/cidr/github-meta.json（TTL 12h，失败沿用
+  # 旧缓存），再落一份到 .cache/github/meta.json；这里按本地 JSON 读。
+  # extract_* 必须和内置 github 源保持一致（见 xn-cidr 的 source::builtin）。
+  - name: github
+    ty: json
+    path: .cache/github/meta.json
+    extract_flatten_arrays: true
+    extract_keys:
+      - actions
+      - actions_macos
+      - api
+      - codespaces
+      - copilot
+      - git
+      - github_enterprise_importer
+      - hooks
+      - importer
+      - packages
+      - pages
+      - web
   - name: scanners
     ty: file
     path: .cache/scanners/all.txt

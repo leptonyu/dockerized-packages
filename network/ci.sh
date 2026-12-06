@@ -176,6 +176,12 @@ if [ -z "${IPINFO_TOKEN:-}" ]; then
 	echo "::warning::IPINFO_TOKEN 未设置；冷缓存时 country_asn 源会失败"
 fi
 
+# github 的 /meta 匿名 60 次/小时/IP，CI 共享出口容易 403；gen.sh 会回退旧缓存，
+# 但有 token 时（GitHub Actions 的 GITHUB_TOKEN）限额是 5000/h，更稳。
+if [ -z "${GITHUB_TOKEN:-}" ] && [ -z "${GH_TOKEN:-}" ]; then
+	echo "::warning::GITHUB_TOKEN 未设置；github meta 走匿名限流，403 时回退旧缓存"
+fi
+
 ./gen.sh all
 
 sha256sum -c \
