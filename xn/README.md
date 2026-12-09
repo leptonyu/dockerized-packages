@@ -15,7 +15,8 @@
 > `bolt-23` 这些 BOLT 依赖照常安装，后续要启用时直接加 `--bolt`，不用再改环境。
 
 默认**不加** cargo features（`tun` + `ebpf` 的默认档）；需要 `quic` 等时显式传
-`--features quic`。上游内部走 `scripts/build-tuned.sh all --profile pgo`：
+`--features quic`。上游内部走 `scripts/ci/build-tuned.sh all --profile pgo`
+（2026-12 从 `scripts/build-tuned.sh` 搬过去；`xn/lib.sh` 两代都认）：
 loopback 功能套件 + 常规 nextest 采样 → PGO profile 重建（加 `--bolt` 时才接 BOLT），
 最后固定写：
 
@@ -147,7 +148,7 @@ SHA256SUMS                                        # 上游生成的汇总，只�
 - **采样只采数据面（GOAL-117 / GOAL-121）**：tuned 默认 `--no-tests`，nextest 只做正确性
   门禁、不 merge；上游默认 workload 是 `tune-workload.sh --profile --dns`（loopback 套件）。
   x86_64 tuned job 额外设 `XN_TUN_SAMPLE=1`：`release.sh` 把默认 workload 换成
-  `... --profile --dns --tun`，收尾用 `scripts/tune-tun.sh` 跑一次真 TUN 的 t1
+  `... --profile --dns --tun`，收尾用 `scripts/test/tune-tun.sh`（旧版 `scripts/tune-tun.sh`）跑一次真 TUN 的 t1
   （netns + veth + 两个真 TUN + iperf3，1 轮 × 1 次 × 10 s）。job 在 40 min 编译**之前**
   先跑 `tune-tun.sh --check`，没有 `/dev/net/tun` / netns / 免密 sudo 直接红；merge 后的
   门禁要求 `TunDeviceImpl` / `tx_agg` 计数非零（`pgo-profile-gate.py --require-tun`）。
@@ -235,8 +236,10 @@ schedule 绑定：
   不跑 `perf record`；后续要开 `--bolt` 不用再改环境。
 - `build.sh` 的 `require_platform` 只在 `flavors` 含 `tuned` 时才检查 perf——
   只发普通包时不需要 perf。
-- **sccache 只在本轮 job 内用，不跨 run 缓存**：上游 `scripts/cargo-env.sh` 按
-  `PATH` → `$CARGO_HOME/bin` → `~/.cargo/bin` 探测 sccache，找不到只打一行提示（不是错误）。
+- **sccache 只在本轮 job 内用，不跨 run 缓存**：上游 `scripts/base/cargo-env.sh`
+  （2026-12 从 `scripts/cargo-env.sh` 搬过去；`xn/lib.sh` 两代都认，workflow 用
+  `./xn/ci.sh upstream-path` 解析）按 `PATH` → `$CARGO_HOME/bin` → `~/.cargo/bin`
+  探测 sccache，找不到只打一行提示（不是错误）。
   workflow 仍用 `taiki-e/install-action@sccache` 装（PGO 三阶段共享依赖编译，省得多编两遍），
   但**不再**用 `actions/cache` restore/save 那个 `target/sccache`：曾经按
   `<os>-<档位>` + `Cargo.lock` 哈希跨 run 复用（~1.8 GiB），而缓存里是私有上游的编译产物

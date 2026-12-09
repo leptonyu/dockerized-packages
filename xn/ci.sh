@@ -19,6 +19,7 @@
 #   ./xn/ci.sh verify --suite SUITE [--shard SHARD] [--src DIR]
 #                      [--outcome success|failure|cancelled|skipped]
 #   ./xn/ci.sh report [--src DIR]
+#   ./xn/ci.sh upstream-path [--src DIR] NAME   # 解析上游脚本（cargo-env.sh 等）的绝对路径
 #   ./xn/ci.sh build [--target TRIPLE] [--flavor LIST] [--src DIR] [--publish]
 #                    [--tag TAG] [--features LIST] [--dry-run] [-- <透传给 build.sh>]
 #   ./xn/ci.sh repo [过滤词]
@@ -48,6 +49,9 @@ set -euo pipefail
 
 self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$self_dir/.." && pwd)"
+# 上游脚本路径解析（scripts/{base,ci,test}/ 与老布局兼容；见 xn/lib.sh）。
+# shellcheck source=xn/lib.sh
+source "$self_dir/lib.sh"
 
 MENU_CATEGORIES="unit smoke e2e bench perf pgo"
 MENU_TIERS="pr nightly release manual"
@@ -58,7 +62,8 @@ note() { printf 'xn/ci.sh: %s\n' "$*" >&2; }
 die() { printf 'xn/ci.sh: %s\n' "$*" >&2; exit 2; }
 
 usage() {
-	sed -n '3,46p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+	# 文件头的注释块（到第一条非注释行为止）：不用维护行号范围。
+	awk 'NR > 1 { if ($0 ~ /^#/) { sub(/^# ?/, ""); print; next } exit }' "${BASH_SOURCE[0]}"
 }
 
 # ---------------------------------------------------------------- suite 口径
@@ -247,19 +252,18 @@ cmd_report() {
 
 # ---------------------------------------------------------------- PGO 产物
 prepare_pgo_artifacts() { # $1 = src
-	local src="$1" tuned run_dir workload
-	tuned="$src/scripts/ci/build-tuned.sh"
-	[ -f "$tuned" ] || tuned="$src/scripts/build-tuned.sh"
-	[ -f "$tuned" ] || die "上游 checkout 里没有 build-tuned.sh（找过 scripts/ci/ 与 scripts/）"
-	workload="$src/scripts/test/tune-workload.sh --profile --dns"
-	[ -f "$src/scripts/test/tune-workload.sh" ] || die "上游 checkout 里没有 scripts/test/tune-workload.sh"
+	local src="$1" tuned run_dir workload workload_rel
+	tuned="$(xn_build_tuned "$src")" || die "上游 checkout 里没有 build-tuned.sh（找过 scripts/ci/ 与 scripts/）"
+	workload_rel="$(xn_upstream_find "$src" tune-workload.sh scripts/test scripts)" || \
+		die "上游 checkout 里没有 tune-workload.sh（找过 scripts/test/ 与 scripts/）"
+	workload="$src/$workload_rel --profile --dns"
 	note "== PGO 预处理：build-tuned（control + 优化产物）"
 	# llvm-profdata 用 rustup 的 llvm-tools，版本与 rustc 一致。
 	( cd "$src" && rustup component add llvm-tools-preview )
 	# 用运行期负载采 profile（与 release.sh --tuned 同链路）；**不用 --tests**：
 	# nextest 每个用例一个进程，core 子集实测 1875 个 10 MB 的 profraw ≈ 18 GB，
 	# hosted runner 的盘放不下。pgo.tests.* 仍会在同一片里跑正确性。
-	( cd "$src" && "$tuned" all --profile pgo --no-bolt --control --workload "$workload" )
+	( cd "$src" && "./$tuned" all --profile pgo --no-bolt --control --workload "$workload" )
 	run_dir="$(ls -dt "$src"/target/tune/*/ 2>/dev/null | head -1 || true)"
 	[ -n "$run_dir" ] || die "build-tuned 没有产出 target/tune/<run>/"
 	[ -f "${run_dir%/}/02-optimize/xn.control" ] || \
@@ -398,6 +402,26 @@ cmd_check_menu() {
 	return $rc
 }
 
+# ---------------------------------------------------------------- upstream-path
+cmd_upstream_path() {
+	local src_arg="" name=""
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--src) src_arg="$2"; shift 2 ;;
+			--) shift; break ;;
+			-h|--help) usage; exit 0 ;;
+			-*) die "upstream-path: 未知参数 $1" ;;
+			*) name="$1"; shift ;;
+		esac
+	done
+	[ -n "$name" ] || die "upstream-path: 需要脚本名（如 cargo-env.sh）"
+	local src rel
+	src="$(resolve_src "$src_arg")"
+	rel="$(xn_upstream_find "$src" "$name" scripts/ci scripts/test scripts/base scripts "")" || \
+		die "上游 checkout 里没有 ${name}（找过 scripts/{ci,test,base}/、scripts/、仓库根）：$src"
+	printf '%s\n' "$src/$rel"
+}
+
 # ---------------------------------------------------------------- verify
 cmd_verify() {
 	local suite="" shard="" src_arg="" outcome="success"
@@ -480,6 +504,7 @@ case "$sub" in
 	test) cmd_test "$@" ;;
 	check-menu) cmd_check_menu "$@" ;;
 	verify) cmd_verify "$@" ;;
+	upstream-path) cmd_upstream_path "$@" ;;
 	report) cmd_report "$@" ;;
 	build) cmd_build "$@" ;;
 	repo) cmd_repo "$@" ;;

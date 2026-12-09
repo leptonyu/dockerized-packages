@@ -43,6 +43,9 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 self="$root/build.sh"
+# 上游脚本路径解析：scripts/{base,ci,test}/（新布局）与平铺（老 ref）都认。
+# shellcheck source=xn/lib.sh
+source "$root/lib.sh"
 
 repo="${XN_REPO:-git@github.com:leptonyu/xn.git}"
 ref="${XN_REF:-main}"
@@ -73,6 +76,8 @@ cross=false
 # armv7 只出 release。--package-only 时按 target/release/ 与 target/<triple>/release/
 # 里现成的产物自动识别。
 flavors="${XN_FLAVORS:-}"
+# 上游 release.sh 的相对路径（prepare_source 里按实际 checkout 定；空 = 还没定）。
+release_rel=""
 
 die() { echo "xn/build.sh: $*" >&2; exit 2; }
 note() { echo "==> $*" >&2; }
@@ -283,12 +288,22 @@ human_bytes() { # $1=字节数
 	}'
 }
 
+# 能力探测必须 grep **实现文件**：新布局的根 release.sh 只是 `exec scripts/ci/release.sh`，
+# 里面没有 --tuned / --pack 这些字面量（2026-12 起）。
+release_impl_rel() { # $1=src → release.sh 实现文件的相对路径
+	xn_release_impl "$1"
+}
+
 have_tuned() { # $1=src
-	[[ -f "$1/release.sh" ]] && grep -q -- '--tuned' "$1/release.sh"
+	local f
+	f="$(release_impl_rel "$1")" || return 1
+	grep -q -- '--tuned' "$1/$f"
 }
 
 have_pack() { # $1=src
-	[[ -f "$1/release.sh" ]] && grep -q -- '--pack' "$1/release.sh"
+	local f
+	f="$(release_impl_rel "$1")" || return 1
+	grep -q -- '--pack' "$1/$f"
 }
 
 # 直接从上游 Cargo.toml 读 xn 版本号（workspace.package，其次 package）。
@@ -381,8 +396,9 @@ require_platform() {
 
 prepare_source() {
 	if [[ -n "$src" ]]; then
-		have_tuned "$src" || die "$src/release.sh 没有 --tuned；请换一个包含该提交的 --src，或用 --ref 指到对应分支"
-		have_pack "$src" || die "$src/release.sh 没有 --pack（旧版？）；用 --ref 指向含 --pack 的提交"
+		have_tuned "$src" || die "$src 的 release.sh 没有 --tuned；请换一个包含该提交的 --src，或用 --ref 指到对应分支"
+		have_pack "$src" || die "$src 的 release.sh 没有 --pack（旧版？）；用 --ref 指向含 --pack 的提交"
+		release_rel="$(xn_release "$src")" || die "$src 里没有 release.sh（scripts/ci/ 或仓库根）"
 		commit="$(git -C "$src" rev-parse HEAD 2>/dev/null || echo unknown)"
 		ref_label="<local HEAD>"
 		$ref_explicit && warn "--src 已指定，忽略 --ref=${ref}，使用当前 HEAD ${commit:0:12}"
@@ -418,6 +434,7 @@ prepare_source() {
 	ref_label="$ref"
 	have_tuned "$src" || die "$src 的 release.sh 没有 --tuned（$ref 太旧？）；用 --ref 指向含该提交的分支/tag"
 	have_pack "$src" || die "$src 的 release.sh 没有 --pack；用 --ref 指向含 --pack 的提交"
+	release_rel="$(xn_release "$src")" || die "$src 里没有 release.sh（scripts/ci/ 或仓库根）"
 	prepare_version
 }
 
@@ -425,6 +442,11 @@ prepare_source() {
 # 只打印计划，不 clone、不建目录、不跑 doctor；在 macOS 上也能用。
 print_plan() {
 	local s="${src:-$root/.cache/xn-src}"
+	# 上游搬迁过脚本目录，打印的路径也用解析结果（checkout 不存在时退回公开入口名）。
+	local rel pgo_sh pack_sh
+	rel="$(xn_release "$s" 2>/dev/null)" || rel="release.sh"
+	pgo_sh="$(xn_pgo "$s" 2>/dev/null)" || pgo_sh="scripts/test/pgo.sh"
+	pack_sh="$(xn_pack_release "$s" 2>/dev/null)" || pack_sh="scripts/ci/pack-release.sh"
 	local rargs=(--tuned --target "$target" --pack
 		--pack-log "<out-dir>/build.log" --pack-info "<out-dir>/build-info.txt")
 	[[ -n "$features" ]] && rargs+=(--features "$features")
@@ -447,19 +469,19 @@ print_plan() {
 		for flavor in ${flavors//,/ }; do
 			case "$flavor" in
 				release)
-					printf '+ (cd %q && ./release.sh --target %q --pack' "$s" "$target"
+					printf '+ (cd %q && ./%s --target %q --pack' "$s" "$rel" "$target"
 					[[ -n "$features" ]] && printf ' --features %q' "$features"
 					$locked && printf ' --locked'
 					printf ')\n'
 					;;
 				tuned)
 					if [[ -n "$profile_file" ]]; then
-						printf '+ (cd %q && ./scripts/pgo.sh use --target %q --cargo-profile release --profile %q)\n' \
-							"$s" "$target" "$profile_file"
-						printf '+ (cd %q && ./scripts/pack-release.sh --release-dir target/%s/release --target %q --bin xn --flavor tuned)\n' \
-							"$s" "$target" "$target"
+						printf '+ (cd %q && ./%s use --target %q --cargo-profile release --profile %q)\n' \
+							"$s" "$pgo_sh" "$target" "$profile_file"
+						printf '+ (cd %q && ./%s --release-dir target/%s/release --target %q --bin xn --flavor tuned)\n' \
+							"$s" "$pack_sh" "$target" "$target"
 					else
-						printf '+ (cd %q && ./release.sh' "$s"
+						printf '+ (cd %q && ./%s' "$s" "$rel"
 						printf ' %s' "${rargs[@]}"
 						printf ')\n'
 					fi
@@ -493,19 +515,20 @@ if $check; then
 	cross_target=false
 	[[ "$target" == armv7-unknown-linux-musleabihf ]] && cross_target=true
 	if [[ "$flavors" == *release* ]]; then
-		( cd "$src" && ./release.sh --target "$target" --dry-run )
+		( cd "$src" && "./$release_rel" --target "$target" --dry-run )
 	fi
 	if [[ "$flavors" == *tuned* ]]; then
 		if $cross_target; then
 			echo "交叉档的 tuned 走 pgo.sh use；需要 --profile FILE"
 		else
-			( cd "$src" && ./release.sh --tuned --dry-run )
+			( cd "$src" && "./$release_rel" --tuned --dry-run )
 		fi
 	fi
 	echo
 	local_doctor=0
 	if [[ "$flavors" == *tuned* ]] && ! $cross_target; then
-		( cd "$src" && ./scripts/build-tuned.sh doctor --target "$target" --require bolt ) || local_doctor=$?
+		tuned_sh="$(xn_build_tuned "$src")" || die "上游 checkout 里没有 build-tuned.sh（scripts/ci/ 或 scripts/）"
+		( cd "$src" && "./$tuned_sh" doctor --target "$target" --require bolt ) || local_doctor=$?
 	fi
 	if $tests && [[ "$flavors" == *tuned* ]] && ! command -v cargo-nextest >/dev/null 2>&1; then
 		warn "没有 cargo-nextest；默认不跑 nextest（只有 --tests 才需要它）"
@@ -658,10 +681,13 @@ pack_cross_tuned() { # $1 = profile 文件
 	use_args=(--target "$target" --cargo-profile release --profile "$prof")
 	[[ -n "$features" ]] && use_args+=(--features "$features")
 	$locked && use_args+=(--locked)
-	( cd "$src" && env XN_TUNED=1 ./scripts/pgo.sh use "${use_args[@]}" ) 2>&1 | tee -a "$out_dir/build.log"
+	local pgo_sh pack_sh
+	pgo_sh="$(xn_pgo "$src")" || die "上游 checkout 里没有 pgo.sh（scripts/test/ 或 scripts/）"
+	( cd "$src" && env XN_TUNED=1 "./$pgo_sh" use "${use_args[@]}" ) 2>&1 | tee -a "$out_dir/build.log"
 	note "交叉打包：pack-release.sh（runtime 包，无 trace）"
 	pack_args=(--release-dir "target/$target/release" --target "$target" --bin xn --flavor tuned)
-	( cd "$src" && ./scripts/pack-release.sh "${pack_args[@]}" ) 2>&1 | tee -a "$out_dir/build.log"
+	pack_sh="$(xn_pack_release "$src")" || die "上游 checkout 里没有 pack-release.sh（scripts/ci/ 或 scripts/）"
+	( cd "$src" && "./$pack_sh" "${pack_args[@]}" ) 2>&1 | tee -a "$out_dir/build.log"
 }
 
 # ---------------------------------------------------------------- build
@@ -700,10 +726,11 @@ if ! $package_only; then
 		--pack-info "$build_info")
 	# 缺 PGO/BOLT 工具时上游**默认降级普通 release 并成功退出**；CI 绝不能把普通档
 	# 当 tuned 发出去。支持就硬失败；老 ref 不支持时仍由 require_tuned_bin 兜底。
-	if grep -q -- '--require-tuned' "$src/release.sh"; then
+	impl_rel="$(xn_release_impl "$src")" || die "上游 checkout 里没有 release.sh（scripts/ci/ 或仓库根）：$src"
+	if grep -q -- '--require-tuned' "$src/$impl_rel"; then
 		tuned_args+=(--require-tuned)
 	else
-		die "上游 release.sh 不支持 --require-tuned（${src}/release.sh）：tuned 必须是 PGO，缺工具不能降级"
+		die "上游 release.sh 不支持 --require-tuned（${src}/${impl_rel}）：tuned 必须是 PGO，缺工具不能降级"
 	fi
 	[[ -n "$features" ]] && tuned_args+=(--features "$features")
 	[[ -n "$workload" ]] && tuned_args+=(--workload "$workload")
@@ -728,7 +755,7 @@ if ! $package_only; then
 		case "$flavor" in
 			release)
 				note "构建 release 档（普通编译，无 PGO）：release.sh ${release_args[*]}"
-				( cd "$src" && ./release.sh "${release_args[@]}" ) 2>&1 | tee -a "$out_dir/build.log"
+				( cd "$src" && "./$release_rel" "${release_args[@]}" ) 2>&1 | tee -a "$out_dir/build.log"
 				keep_bin release
 				collect_flavor release
 				;;
@@ -741,7 +768,7 @@ if ! $package_only; then
 					pack_cross_tuned "$profile_file"
 				else
 					note "构建 tuned 档（PGO/BOLT）：release.sh ${tuned_args[*]}"
-					( cd "$src" && ./release.sh "${tuned_args[@]}" ) 2>&1 | tee -a "$out_dir/build.log"
+					( cd "$src" && "./$release_rel" "${tuned_args[@]}" ) 2>&1 | tee -a "$out_dir/build.log"
 				fi
 				keep_bin tuned
 				collect_flavor tuned

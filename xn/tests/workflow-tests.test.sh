@@ -39,7 +39,7 @@ absent() { # absent <描述> <必须不出现的字面串>
 }
 
 [[ -f "$wf" ]] || { echo "找不到 $wf" >&2; exit 2; }
-[[ -x "$ci" ]] || { echo "找不到 $ci（驱动脚本）" >&2; exit 2; }
+[[ -x "$ci" ]] || { echo "找不到 ${ci}（驱动脚本）" >&2; exit 2; }
 
 printf '== 1) suite 菜单与上游 test.yml 对齐（另有 full）\n'
 # options 是 YAML 里唯一的「裸列表项」；matrix include 是 JSON，不会被这条 sed 选中。

@@ -506,8 +506,10 @@ jobs:
       - name: Verify sccache
         run: |
           set -euo pipefail
-          env_sh="$GITHUB_WORKSPACE/.cache/xn-src/scripts/cargo-env.sh"
-          [[ -f "$env_sh" ]] || { echo "上游 checkout 里没有 scripts/cargo-env.sh"; exit 1; }
+          # 上游 2026-12 把 cargo-env.sh 收进了 scripts/base/；路径由 xn/lib.sh 解析，
+          # 这里不再写死（老 ref 仍能跑）。
+          env_sh="$("$GITHUB_WORKSPACE/xn/ci.sh" upstream-path \
+            --src "$GITHUB_WORKSPACE/.cache/xn-src" cargo-env.sh)"
           source "$env_sh"
           echo "RUSTC_WRAPPER=${RUSTC_WRAPPER:-<unset>}"
           test "${RUSTC_WRAPPER:-}" = sccache
@@ -631,8 +633,10 @@ jobs:
       - name: Verify sccache
         run: |
           set -euo pipefail
-          env_sh="$GITHUB_WORKSPACE/.cache/xn-src/scripts/cargo-env.sh"
-          [[ -f "$env_sh" ]] || { echo "上游 checkout 里没有 scripts/cargo-env.sh"; exit 1; }
+          # 上游 2026-12 把 cargo-env.sh 收进了 scripts/base/；路径由 xn/lib.sh 解析，
+          # 这里不再写死（老 ref 仍能跑）。
+          env_sh="$("$GITHUB_WORKSPACE/xn/ci.sh" upstream-path \
+            --src "$GITHUB_WORKSPACE/.cache/xn-src" cargo-env.sh)"
           source "$env_sh"
           test "${RUSTC_WRAPPER:-}" = sccache
           sccache --version
@@ -651,7 +655,9 @@ jobs:
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/.cache/xn-src"
-          ./scripts/build-tuned.sh doctor --target x86_64-unknown-linux-gnu --require pgo
+          tuned="$("$GITHUB_WORKSPACE/xn/ci.sh" upstream-path \
+            --src "$GITHUB_WORKSPACE/.cache/xn-src" build-tuned.sh)"
+          "$tuned" doctor --target x86_64-unknown-linux-gnu --require pgo
       - name: Verify real-TUN sampling
         # GOAL-121：采集阶段要建 netns / veth / 真 TUN，能力不满足必须在 40 min 编译
         # **之前**红（--check 只做预检，不采样；免密 sudo 由脚本自己 sudo -n 探测）。
@@ -659,11 +665,13 @@ jobs:
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/.cache/xn-src"
           # 上游 ref 太旧（GOAL-121 还没合入）时给一句能直接照做的错误，而不是 127。
-          [[ -f scripts/tune-tun.sh ]] || {
-            echo "::error::上游 ref 没有 scripts/tune-tun.sh：GOAL-121 还没合入这个 ref。用 workflow 的 ref 输入指向任务分支（如 task/ci-tun-pgo），或先把 GOAL-121 合入 main"
+          # 路径走 xn/ci.sh upstream-path：上游把脚本收进了 scripts/test/。
+          tune="$("$GITHUB_WORKSPACE/xn/ci.sh" upstream-path \
+            --src "$GITHUB_WORKSPACE/.cache/xn-src" tune-tun.sh 2>/dev/null)" || {
+            echo "::error::上游 ref 没有 tune-tun.sh（scripts/test/ 或 scripts/）：GOAL-121 还没合入这个 ref。用 workflow 的 ref 输入指向任务分支（如 task/ci-tun-pgo），或先把 GOAL-121 合入 main"
             exit 1
           }
-          ./scripts/tune-tun.sh --check
+          "$tune" --check
       - name: PGO 优化并上传
         env:
           GH_TOKEN: ${{ secrets.XN_REPO_TOKEN }}
@@ -903,7 +911,9 @@ jobs:
           test -x "$(xcrun -f llvm-profdata)"
           "$(xcrun -f llvm-profdata)" --version
           cd "$GITHUB_WORKSPACE/.cache/xn-src"
-          ./scripts/build-tuned.sh doctor --target aarch64-apple-darwin --require pgo
+          tuned="$("$GITHUB_WORKSPACE/xn/ci.sh" upstream-path \
+            --src "$GITHUB_WORKSPACE/.cache/xn-src" build-tuned.sh)"
+          "$tuned" doctor --target aarch64-apple-darwin --require pgo
       - name: PGO 优化并上传
         env:
           GH_TOKEN: ${{ secrets.XN_REPO_TOKEN }}
