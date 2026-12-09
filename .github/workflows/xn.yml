@@ -12,6 +12,11 @@ run-name: "发布 XN · ${{ inputs.target || 'all' }} · compare=${{ inputs.comp
 # 各自发布；重跑某一档不会带着另外两档一起重跑，也不会先跑别的档来给它铺路。
 # **不再有 public artifact**：构建产物只进私有上游的 release，见下面的「禁止缓存上游任何东西」。
 #
+# **构建入口统一走 `./xn/ci.sh build`**（`--target <triple>` + `--flavor release|tuned` +
+# `--publish`；`INPUT_TAG` / `INPUT_FEATURES` 由脚本从环境读）：它和「测试 XN」
+# （`xn-tests.yml`）用的是同一个脚本，档位 / suite 的名字只有一处，不会出现
+# 「两个 workflow 各拼一套 build.sh 参数」。
+#
 # **档位合并发布**：同一个 `v<version>` release 里，普通包和 tuned 包各自成资产 —
 #   xn.<triple>.tar.xz          普通 release 编译（全部目标）
 #   xn.<triple>.tuned.tar.xz    PGO/BOLT（x86_64 / macOS）
@@ -524,15 +529,11 @@ jobs:
           SCCACHE_CACHE_SIZE: 1G
         run: |
           set -euo pipefail
-          args=(
-            --src "$GITHUB_WORKSPACE/.cache/xn-src"
-            --target x86_64-unknown-linux-gnu
-            --flavors release
+          ./xn/ci.sh build \
+            --src "$GITHUB_WORKSPACE/.cache/xn-src" \
+            --target x86_64-unknown-linux-gnu \
+            --flavor release \
             --publish
-          )
-          [ -n "${INPUT_TAG:-}" ] && args+=(--tag "$INPUT_TAG")
-          [ -n "${INPUT_FEATURES:-}" ] && args+=(--features "$INPUT_FEATURES")
-          ./xn/build.sh "${args[@]}"
       - name: 上传 bin 到私有 release（compare 用）
         # 不放 public artifact：这里传的是私有上游的二进制。
         # 每轮都传：compare=true / 报告归档都靠 xn-ci；compare=only 不走这里。
@@ -672,15 +673,11 @@ jobs:
           SCCACHE_CACHE_SIZE: 1G
         run: |
           set -euo pipefail
-          args=(
-            --src "$GITHUB_WORKSPACE/.cache/xn-src"
-            --target x86_64-unknown-linux-gnu
-            --flavors tuned
+          ./xn/ci.sh build \
+            --src "$GITHUB_WORKSPACE/.cache/xn-src" \
+            --target x86_64-unknown-linux-gnu \
+            --flavor tuned \
             --publish
-          )
-          [ -n "${INPUT_TAG:-}" ] && args+=(--tag "$INPUT_TAG")
-          [ -n "${INPUT_FEATURES:-}" ] && args+=(--features "$INPUT_FEATURES")
-          ./xn/build.sh "${args[@]}"
       - name: 上传 bin 到私有 release（compare 用）
         # 不放 public artifact：这里传的是私有上游的二进制。
         # 每轮都传：compare=true / 报告归档都靠 xn-ci；compare=only 不走这里。
@@ -766,14 +763,10 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          args=(
-            --src "$GITHUB_WORKSPACE/.cache/xn-src"
-            --target armv7-unknown-linux-musleabihf
+          ./xn/ci.sh build \
+            --src "$GITHUB_WORKSPACE/.cache/xn-src" \
+            --target armv7-unknown-linux-musleabihf \
             --publish
-          )
-          [ -n "${INPUT_TAG:-}" ] && args+=(--tag "$INPUT_TAG")
-          [ -n "${INPUT_FEATURES:-}" ] && args+=(--features "$INPUT_FEATURES")
-          ./xn/build.sh "${args[@]}"
       - name: pgo.compare not applicable
         if: ${{ inputs.compare == 'true' }}
         run: |
@@ -829,15 +822,11 @@ jobs:
           SCCACHE_CACHE_SIZE: 1G
         run: |
           set -euo pipefail
-          args=(
-            --src "$GITHUB_WORKSPACE/.cache/xn-src"
-            --target aarch64-apple-darwin
-            --flavors release
+          ./xn/ci.sh build \
+            --src "$GITHUB_WORKSPACE/.cache/xn-src" \
+            --target aarch64-apple-darwin \
+            --flavor release \
             --publish
-          )
-          [ -n "${INPUT_TAG:-}" ] && args+=(--tag "$INPUT_TAG")
-          [ -n "${INPUT_FEATURES:-}" ] && args+=(--features "$INPUT_FEATURES")
-          ./xn/build.sh "${args[@]}"
       - name: 上传 bin 到私有 release（compare 用）
         # 不放 public artifact：这里传的是私有上游的二进制。
         # 每轮都传：compare=true / 报告归档都靠 xn-ci；compare=only 不走这里。
@@ -923,15 +912,11 @@ jobs:
           SCCACHE_CACHE_SIZE: 1G
         run: |
           set -euo pipefail
-          args=(
-            --src "$GITHUB_WORKSPACE/.cache/xn-src"
-            --target aarch64-apple-darwin
-            --flavors tuned
+          ./xn/ci.sh build \
+            --src "$GITHUB_WORKSPACE/.cache/xn-src" \
+            --target aarch64-apple-darwin \
+            --flavor tuned \
             --publish
-          )
-          [ -n "${INPUT_TAG:-}" ] && args+=(--tag "$INPUT_TAG")
-          [ -n "${INPUT_FEATURES:-}" ] && args+=(--features "$INPUT_FEATURES")
-          ./xn/build.sh "${args[@]}"
       - name: 上传 bin 到私有 release（compare 用）
         # 不放 public artifact：这里传的是私有上游的二进制。
         # 每轮都传：compare=true / 报告归档都靠 xn-ci；compare=only 不走这里。

@@ -1,65 +1,70 @@
 name: XN CI
 run-name: "测试 XN（${{ inputs.suite }}）"
 
-# 上游 `leptonyu/xn` 的统一测试入口（`.github/workflows/test.yml`）在本仓库的镜像：
-# **菜单、步骤、调用方式都对齐**，把「self-hosted Alpine + root」换成 GitHub hosted
-# runner，并额外跑本仓库自己的离线测试；`suite=all` 的口径按 hosted 的时间上限收窄
-# （只跑职能套件，见下面「suite 语义」）。
+# 手动触发的统一测试入口，镜像上游 `leptonyu/xn` 的 `.github/workflows/test.yml`：
+# **菜单、suite 语义、调用方式都对齐**，把「self-hosted Alpine + root」换成 GitHub
+# hosted runner，并额外跑本仓库自己的离线测试。
 #
-# suite 语义（见 scripts/test/registry.toml）：
+# 驱动逻辑只有一处：**`xn/ci.sh`**（suite / shard → `scripts/test/run.sh` 参数、PGO 预处理、
+# 结果覆盖校验）。本文件只负责：选 runner、检出、装工具链、按 shard 起 job、收日志。
+# 口径改了改 `xn/ci.sh` 一处，`xn/tests/ci.test.sh` 离线对拍。
+#
+# suite 语义（`./xn/ci.sh suites` 可打印；见 xn/ci.sh 的 shard 表）：
+#   all       职能套件：core = unit+smoke，e2e = e2e（**不含** bench / perf / pgo）
+#   full      **全量**：core / e2e / bench / perf / pgo 五片，覆盖 registry 全部 active
+#             条目（含 perf / bench / pgo 这些 tier=manual 的测量项）。hosted runner
+#             上跑不完的条目由 `--deadline-minutes` 到点记 skip，不会把 job 硬杀。
 #   nightly / pr / release / manual → `run.sh run --tier <tier>`
 #   unit / smoke / e2e / bench / perf / pgo → `run.sh run --category <category>`
-#   all → **只跑职能套件**：`unit` + `smoke` + `e2e`（上游 test.yml 的 all 是全部
-#         active 条目，不含 pgo）。**刻意不含 perf / bench**：这两类都是 tier=manual
-#         的测量项（63 条、单条 timeout 30–60 分钟），hosted runner 上跑一轮要 5h+，
-#         永远塞不进 job 上限 —— 2026-11-29 的 run 46223085780 就是这样被手动取消的。
-#         要测性能/基准就显式选 perf / bench，它们在 Linux 腿上单独跑。
-#   pgo 会先 `build-tuned.sh` 编出 control + 优化产物，再跑 `--category pgo`。
+#   pgo / full 的 pgo 片：先 `build-tuned.sh` 编 control + 优化产物，再跑 `--category pgo`。
 #
-# **时间预算**（这次 run 的教训）：
-#   * all / nightly 按 category 分两个**并行 job**：`core`（unit+smoke）与 `e2e`；
-#     职能套件从串行 ~35min 降到 ~25min 墙钟，hosted 上不会贴着上限。
-#   * 每个 job 都传 `--deadline-minutes`（职能 30 / 其余 330），比 `timeout-minutes`
-#     小 5 分钟：到点后未执行的条目写 `skip`、报告与 ::error:: 注解照常产出，不再
-#     出现「job 被硬杀、last-report.md / 注解全丢」。
+# **时间预算**：每片都传 `--deadline-minutes`（职能 35 / bench·perf 330 / pgo 240），
+# 比 job 的 `timeout-minutes` 小 5–60 分钟：到点后未执行的条目写 skip，报告与 ::error::
+# 注解照常产出，不会出现「job 被硬杀、last-report.md / 注解全丢」。`full` 的 bench /
+# perf / pgo 片各是一个独立 job，6h 上限内跑多少算多少；要「一条不落」请用
+# self-hosted（本仓是 public，只用 hosted）。
 #
 # 与上游 test.yml 的**刻意差异**（都是 hosted runner 的约束，不是口径差异）：
 #   * 上游跑在 `[self-hosted, linux, xn-nightly]` + `XN_TEST_ENV=raw-linux`（Alpine、root）；
 #     本仓库是 public，跑在 GitHub hosted（ubuntu-24.04 x86_64 + macos-15 aarch64）。
-#   * 因此 Linux 腿以 **root**（`sudo -E`）跑 unified：netns / TUN / eBPF / perf rig 才能
-#     真跑；eBPF 条目自动落到 `env:vm-linux` 的特权 Alpine 容器后端（不另起 ci-ebpf.sh，
-#     避免同一条目跑两遍）。macOS 腿不带 root，Linux-only 条目记 skip。
+#   * Linux 腿以 **root**（`sudo -E`，由 `xn/ci.sh --sudo` 套上）跑统一入口：netns / TUN /
+#     eBPF / perf rig 才能真跑；eBPF 条目由 run.sh 落到 `env:vm-linux` 的特权 Alpine
+#     容器后端（不另起 ci-ebpf.sh，避免同一条目跑两遍）。macOS 腿不带 root，Linux-only
+#     条目记 skip。
 #   * 缺环境（apk / qemu / 专用内核 / BTF）记 skip 而不是红（= 上游 `all.sh` 的口径）；
-#     「全部跳过」仍会由 `run.sh` 退 2 暴露，这里降级成告警，不吞假绿。
-#   * dlc 跟 `releases/latest`（`--fetch`；上游 xn 在 8fc4892d 删掉了 `--fetch-latest`
-#     别名，传旧名会被 run.sh 当透传参数直接退 4），不按上游按锁口径：
-#     fixtures.lock.toml 钉的是 dockerized-packages 的日期 tag（vYYYYMMDD），那个 release
-#     会重建 / 消失，按锁直接 404；latest 的字节仍用同一次 release 的 .sha256sum 校验，
-#     实际 sha 记进 result.json 的 inputs.fixtures。
-#   * 上游 job 超时 1440min（self-hosted 上限）。本仓库的职能套件固定
-#     `timeout-minutes: 40`（分片后实测 ~28min）；perf / bench / manual / pgo 才用
-#     360min，并各自带 330min 的全局 deadline。
-#   * 额外一个 `repo tests` job 跑本仓库 `xn/tests/run-all.sh`（上游没有这部分）。
+#     「全部跳过」仍由 run.sh 退 2 暴露，`xn/ci.sh` 降级成告警，不吞假绿。
+#   * dlc 跟 `releases/latest`（`--fetch`）：fixtures.lock.toml 钉的是 dockerized-packages
+#     的日期 tag（vYYYYMMDD），那个 release 会重建 / 消失，按锁直接 404；latest 的字节
+#     仍用同一次 release 的 .sha256sum 校验，实际 sha 记进 result.json 的 inputs.fixtures。
+#   * 上游 job 超时 1440min（self-hosted 上限）。本仓库职能套件 40min；full 的 bench /
+#     perf / pgo 片与 manual / bench / perf / pgo suite 用 360min。
 #   * 上游 `target/test-runs` 直接传 artifact；本仓库 public，日志先打包成 tar.gz 再传。
 #
-# 「全套测试」不是口头约定，本 workflow 有两条硬检查：
-#   1. `Detect full test suite`：把上游 registry 的 category / tier 清点出来，与本 workflow
-#      的 suite 菜单对拍；上游新增一类而这里没跟进 → 直接红（提示同步菜单）。
-#   2. `Verify full-suite coverage`：跑完后拿 registry 的应跑集合与 `target/test-runs/*/result.json`
-#      对拍；被选中却没产出结果的条目 → 红（防止“少跑了一条还显示绿”）。
+# **布局**（与 `xn.yml` 一致，这样两个 workflow 都调同一个 `./xn/ci.sh`）：
+#   本仓库检出在 workspace 根，上游 `leptonyu/xn` 检出到 `.cache/xn-src`。
+#
+# 「全套测试」不是口头约定，有两道硬检查（`xn/ci_checks.py`）：
+#   1. `Detect full test suite`：把上游 registry 的 category / tier 清点出来，与
+#      `xn/ci.sh` 的 suite 菜单对拍；上游新增一类而这里没跟进 → 直接红（提示同步）。
+#   2. `Verify full-suite coverage`：跑完后拿 registry 的应跑集合与
+#      `.cache/xn-src/target/test-runs/*/result.json` 对拍；被选中却没产出结果的条目 → 红。
+#
+# 触发：只有手动 dispatch（上游 test.yml 也把自动触发全关了）；`full` 一天一轮在 hosted
+# 上要 6h+，不适合挂 schedule。
 
 on:
   workflow_dispatch:
     inputs:
       suite:
         description: >-
-          nightly/pr/release/manual=按档位跑；unit/smoke/e2e/bench/perf/pgo=按类目跑
-          （pgo 会先编 PGO 再跑 compare）；all=职能套件 unit+smoke+e2e（不含 perf/bench/pgo）
+          all=职能套件 unit+smoke+e2e | full=全量（含 bench/perf/pgo，六个 category 分五片跑）|
+          nightly/pr/release/manual=按档位 | unit/smoke/e2e/bench/perf/pgo=按类目
         type: choice
         required: true
         default: all
         options:
           - all
+          - full
           - nightly
           - pr
           - release
@@ -97,7 +102,7 @@ env:
 
 jobs:
   # 上游 test.yml 没有这一段：本仓库的 build.sh / compare.sh / workflow 约定有自己的
-  # 离线测试（`xn/tests/*.test.sh`），也是“全套”的一部分。几秒，所有 suite 都跑。
+  # 离线测试（`xn/tests/*.test.sh`），也是「全套」的一部分。几秒，所有 suite 都跑。
   repo-tests:
     name: repo tests
     runs-on: ubuntu-latest
@@ -111,19 +116,23 @@ jobs:
     name: upstream (${{ matrix.arch }} · ${{ matrix.shard }})
     runs-on: ${{ matrix.runner }}
     # 职能套件分片后实测 ~28min（x86_64 e2e 片最重），40 是硬上限；
-    # perf / bench / manual / pgo 才要 6h。
-    # `--deadline-minutes` 比它小 5 分钟（见 `Run unified tests`），到点自己收尾。
-    timeout-minutes: ${{ (inputs.suite == 'all' || inputs.suite == 'nightly' || inputs.suite == 'pr' || inputs.suite == 'release' || inputs.suite == 'unit' || inputs.suite == 'smoke' || inputs.suite == 'e2e') && 40 || 360 }}
+    # bench / perf / pgo 片与 manual / bench / perf / pgo suite 才要 6h。
+    # 每片的 `--deadline-minutes` 由 xn/ci.sh 给出，比这里小（见文件头）。
+    timeout-minutes: ${{ (matrix.shard == 'bench' || matrix.shard == 'perf' || matrix.shard == 'pgo' || inputs.suite == 'manual' || inputs.suite == 'bench' || inputs.suite == 'perf' || inputs.suite == 'pgo') && 360 || 40 }}
     strategy:
       fail-fast: false
       matrix:
-        # `all` / `nightly` 拆 core（unit+smoke）与 e2e 两片；其余 suite 单片 `all`。
-        # smoke（5 条 eBPF）和 pgo（build-tuned + compare）只跑 Linux；perf / bench
-        # 仍保留 macOS 腿（`perf.p1` 就登记在 macos-aarch64）。
+        # `all` / `nightly` 拆 core（unit+smoke）与 e2e 两片；`full` 再加 bench / perf / pgo
+        # 三片，覆盖 registry 的全部 category。smoke / pgo 只在 Linux 上起 job
+        # （eBPF / PGO 工具链只支持 Linux）；full 的 bench / perf / pgo 同理只跑 Linux，
+        # 职能部分仍带 macOS 腿。perf / bench 显式选时保留 macOS 腿（`perf.p1` 登记在
+        # macos-aarch64）。
         # 必须是 fromJSON(...)：表达式返回的是 JSON **字符串**，matrix.include 要的是
         # 数组；少了这一层，GitHub 在展开 job 图时直接失败（run 44483912654 的教训）。
         include: ${{ fromJSON(
-          ((inputs.suite == 'smoke' || inputs.suite == 'pgo')
+          (inputs.suite == 'full'
+            && '[{"runner":"ubuntu-24.04","arch":"x86_64","shard":"core"},{"runner":"ubuntu-24.04","arch":"x86_64","shard":"e2e"},{"runner":"ubuntu-24.04","arch":"x86_64","shard":"bench"},{"runner":"ubuntu-24.04","arch":"x86_64","shard":"perf"},{"runner":"ubuntu-24.04","arch":"x86_64","shard":"pgo"},{"runner":"macos-15","arch":"aarch64","shard":"core"},{"runner":"macos-15","arch":"aarch64","shard":"e2e"}]')
+          || ((inputs.suite == 'smoke' || inputs.suite == 'pgo')
             && '[{"runner":"ubuntu-24.04","arch":"x86_64","shard":"all"}]')
           || ((inputs.suite == 'all' || inputs.suite == 'nightly')
             && '[{"runner":"ubuntu-24.04","arch":"x86_64","shard":"core"},{"runner":"ubuntu-24.04","arch":"x86_64","shard":"e2e"},{"runner":"macos-15","arch":"aarch64","shard":"core"},{"runner":"macos-15","arch":"aarch64","shard":"e2e"}]')
@@ -131,6 +140,7 @@ jobs:
     env:
       # 分片标签给后面所有步骤用（coverage / artifact 命名）。
       SHARD: ${{ matrix.shard }}
+      XN_SRC: ${{ github.workspace }}/.cache/xn-src
     steps:
       - name: Check XN_REPO_TOKEN
         env:
@@ -140,328 +150,96 @@ jobs:
             echo "::error::需要仓库 secret XN_REPO_TOKEN（对 leptonyu/xn 至少 contents:read）"
             exit 1
           fi
+      - name: Checkout this repository
+        # 驱动脚本（xn/ci.sh）与两道硬检查都在本仓库；上游检出到 .cache/xn-src，
+        # 与 xn.yml 的布局一致。
+        uses: actions/checkout@v7
       - name: Checkout upstream xn
         uses: actions/checkout@v7
         with:
           repository: leptonyu/xn
           ref: ${{ inputs.xn_ref || 'main' }}
           token: ${{ secrets.XN_REPO_TOKEN }}
+          path: .cache/xn-src
           fetch-depth: 1
           persist-credentials: false
       - name: Record upstream commit
         run: |
-          sha="$(git rev-parse HEAD)"
+          sha="$(git -C .cache/xn-src rev-parse HEAD)"
           {
             echo "### xn-tests"
             echo ""
             echo "- suite: \`${{ inputs.suite }}\` · keep_going: \`${{ inputs.keep_going }}\` · arch: \`${{ matrix.arch }}\` · shard: \`${{ matrix.shard }}\`"
-            echo "- xn ref: \`${{ inputs.xn_ref || 'main' }}\` · commit: \`$sha\` · subject: $(git log -1 --format=%s)"
+            echo "- xn ref: \`${{ inputs.xn_ref || 'main' }}\` · commit: \`$sha\` · subject: $(git -C .cache/xn-src log -1 --format=%s)"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Install Rust (rust-toolchain.toml)
         run: |
-          toolchain="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)"
+          toolchain="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' .cache/xn-src/rust-toolchain.toml)"
           rustup set profile minimal
           rustup toolchain install "$toolchain"
           rustup component add --toolchain "$toolchain" clippy rustfmt
       - name: Install cargo-nextest
         uses: taiki-e/install-action@nextest
       - name: Install perf tools
-        # hosted runner 没装 iperf3：`perf.b0` / `perf.t*` / `perf.g*` 直接
-        # FileNotFoundError。只给显式选 perf / bench / manual 的 run 装（职能套件
-        # 已不含这两类）。
-        if: runner.os == 'Linux' && (inputs.suite == 'perf' || inputs.suite == 'bench' || inputs.suite == 'manual')
+        # hosted runner 没装 iperf3：bench / perf 条目直接 FileNotFoundError。只给会跑
+        # 这两类的 job 装（full 的 bench/perf 片、manual/bench/perf suite）。
+        if: runner.os == 'Linux' && (matrix.shard == 'bench' || matrix.shard == 'perf' || inputs.suite == 'manual' || inputs.suite == 'bench' || inputs.suite == 'perf')
         run: sudo apt-get update && sudo apt-get install -y iperf3 socat
-      # 与上游 test.yml 完全一致的两步：registry / catalog 自检 + 本机可跑性清单。
-      - name: Check registry and catalog
-        run: |
-          scripts/test/run.sh check
-          scripts/test/run.sh doctor
-      # 全套口径的**第一道检查**：registry 里出现的每个 category / tier 都必须在本
-      # workflow 的 suite 菜单里有对应入口。上游新增一类而这里没跟进 → 直接红。
+      # 与上游 test.yml 一致的口径检查 + 本仓的菜单对拍（registry ↔ xn/ci.sh 的 suite 表）。
       - name: Detect full test suite
         env:
           SUITE: ${{ inputs.suite }}
-        run: |
-          set -euo pipefail
-          scripts/test/run.sh list --json > "$RUNNER_TEMP/registry.json"
-          python3 - "$RUNNER_TEMP/registry.json" "$GITHUB_STEP_SUMMARY" <<'PY'
-          import collections
-          import json
-          import os
-          import sys
-
-          entries = json.load(open(sys.argv[1], encoding="utf-8"))
-          active = [e for e in entries if e.get("status") == "active"]
-          cats = sorted({e["category"] for e in active})
-          tiers = sorted({e["tier"] for e in active})
-
-          # 本 workflow 的 suite 菜单 = 上游 test.yml 的 suite 菜单。
-          want_cats = ["unit", "smoke", "e2e", "bench", "perf", "pgo"]
-          want_tiers = ["pr", "nightly", "release", "manual"]
-
-          # suite=all 在本仓库 = **职能套件**（unit+smoke+e2e），刻意不含 perf/bench：
-          # 这两类在 hosted runner 上跑不完（见文件头）。上游新增/改名职能类目时这里红。
-          suite = os.environ.get("SUITE", "all")
-          functional = ["unit", "smoke", "e2e"]
-
-          unknown = [c for c in cats if c not in want_cats]
-          missing = [c for c in want_cats if c not in cats]
-          unknown_t = [t for t in tiers if t not in want_tiers]
-          missing_t = [t for t in want_tiers if t not in tiers]
-
-          counts = collections.Counter((e["category"], e["tier"]) for e in active)
-          with open(sys.argv[2], "a", encoding="utf-8") as out:
-              out.write("\n### 全套测试清单（上游 registry）\n\n")
-              out.write("| category | " + " | ".join(want_tiers) + " | 合计 |\n")
-              out.write("|---|" + "---|" * (len(want_tiers) + 1) + "\n")
-              for c in want_cats:
-                  row = [counts.get((c, t), 0) for t in want_tiers]
-                  out.write("| `%s` | %s | %d |\n" % (
-                      c, " | ".join(str(n) for n in row), sum(row)))
-              out.write("\n- active 条目合计：**%d**；`suite=all` 只跑职能套件 "
-                        "`%s` 共 **%d** 条（perf / bench / pgo 用显式 suite）\n"
-                        % (len(active), "+".join(functional),
-                           sum(1 for e in active if e["category"] in functional)))
-
-          print("registry category：%s" % ", ".join(cats))
-          print("registry tier    ：%s" % ", ".join(tiers))
-          print("active 条目      ：%d（suite=%s 跑 %d 条）" % (
-              len(active), suite,
-              sum(1 for e in active if e["category"] in functional)
-              if suite == "all" else len(active)))
-
-          if suite == "all":
-              non_fn = sorted(c for c in cats if c not in functional)
-              if non_fn != ["bench", "perf", "pgo"]:
-                  print("::error::suite=all 的职能套件口径变了：registry 里非职能类目 = %s"
-                        "（期望 bench / perf / pgo）；同步 xn-tests.yml 的 all 与 "
-                        "../rust/xn/.github/workflows/test.yml" % non_fn)
-                  sys.exit(1)
-
-          if unknown or missing or unknown_t or missing_t:
-              print("::error::上游 registry 与本 workflow 的 suite 菜单不一致；"
-                    "同步 .github/workflows/xn-tests.yml 的 options"
-                    "（与 ../rust/xn/.github/workflows/test.yml 对齐）")
-              for label, vals in (("工作流没接的 category", unknown),
-                                  ("registry 里消失的 category", missing),
-                                  ("工作流没接的 tier", unknown_t),
-                                  ("registry 里消失的 tier", missing_t)):
-                  if vals:
-                      print("  - %s：%s" % (label, ", ".join(vals)))
-              sys.exit(1)
-          PY
-      # 与上游 test.yml 一致：suite=pgo 先编一对同 run 的 control / 优化产物，
-      # 否则 pgo.compare 只能 skip（pgo-build）。
-      - name: Build PGO artifacts (control + optimized)
-        if: inputs.suite == 'pgo'
-        run: |
-          set -euo pipefail
-          # llvm-profdata 用 rustup 的 llvm-tools，版本与 rustc 一致。
-          rustup component add llvm-tools-preview
-          # 用运行期负载采 profile（与 release.sh --tuned 同链路）；**不用 --tests**：
-          # nextest 每个用例一个进程，core 子集实测 1875 个 10 MB 的 profraw ≈ 18 GB，
-          # hosted runner 的盘放不下。`pgo.tests.core` 仍会在下面的类目里跑正确性。
-          scripts/build-tuned.sh all --profile pgo --no-bolt --control \
-            --workload "$PWD/scripts/tune-workload.sh --profile --dns"
-          run_dir="$(ls -dt target/tune/*/ | head -1)"
-          test -f "${run_dir%/}/02-optimize/xn.control"
-          echo "XN_PGO_RUN_DIR=$PWD/${run_dir%/}" >> "$GITHUB_ENV"
+        run: ./xn/ci.sh check-menu --suite "$SUITE" --src "$XN_SRC"
       - name: Run unified tests
         id: unified
         shell: bash
         env:
           SUITE: ${{ inputs.suite }}
           KEEP_GOING: ${{ inputs.keep_going }}
-          SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
-          suite="$SUITE"
-          shard="${SHARD:-all}"
-          budget=330
-          args=()
-          case "$suite" in
-            all|nightly)
-              # 职能套件分两片；`all` 与 `nightly` 的差别只在 tier 过滤。
-              [[ "$suite" == "nightly" ]] && args+=(--tier nightly)
-              case "$shard" in
-                core) args+=(--category unit --category smoke) ;;
-                e2e) args+=(--category e2e) ;;
-                *)
-                  echo "::error::suite=$suite 需要 shard=core|e2e（拿到 $shard）"
-                  exit 4
-                  ;;
-              esac
-              budget=35
-              ;;
-            pr|release|unit|smoke|e2e)
-              if [[ "$suite" == "pr" || "$suite" == "release" ]]; then
-                args+=(--tier "$suite")
-              else
-                args+=(--category "$suite")
-              fi
-              budget=35
-              ;;
-            manual) args+=(--tier manual) ;;
-            bench|perf|pgo) args+=(--category "$suite") ;;
-            *)
-              echo "::error::unknown suite: $suite"
-              exit 4
-              ;;
-          esac
-          # 35/330 是**整轮**预算（run.sh 的 --deadline-minutes）：到点后剩余条目写 skip、
-          # 报告与注解照常产出。job 的 timeout-minutes 比它大 5 分钟当硬兜底。
-          args+=(--deadline-minutes "$budget")
-          # 跟 latest，不按锁：`--fetch` 本身就是 releases/latest。上游 xn 在
-          # 8fc4892d「dlc 改跟 latest」时一并删掉了 `--fetch-latest` 别名，传旧名
-          # 会被 run.sh 当透传参数直接退 4（run 44530118800 两条 arch 腿都这样红）。
-          # 日期 tag（vYYYYMMDD）的 release 会重建 / 消失，按锁直接 404；latest 用
-          # 同一次 release 的 .sha256sum 校验，实际 sha 仍会记进 result.json 的
-          # inputs.fixtures。
-          args+=(--fetch)
-          # hosted runner 没有 Alpine / qemu / 专用内核：缺环境记 skip（= 上游 all.sh 的
-          # CI 外口径）。「全部跳过」仍由 run.sh 退 2 暴露，下面单独判。
-          args+=(--skip-env-error)
+          args=(test --suite "$SUITE" --shard "$SHARD" --src "$XN_SRC")
           if [[ "$KEEP_GOING" == "true" ]]; then
             args+=(--keep-going)
           fi
-          log="$(mktemp)"
-          trap 'rm -f "$log"' EXIT
-          run=(scripts/test/run.sh run "${args[@]}")
+          # hosted Linux 上的 netns / TUN / eBPF / perf rig 只有 root 能做；macOS 腿保持非 root。
           if [[ "$RUNNER_OS" == "Linux" ]]; then
-            # hosted Linux 上的 netns / TUN / eBPF / perf rig 只有 root 能做；eBPF 条目会由
-            # run.sh 解析到 env:vm-linux（特权 Alpine 容器）。macOS 腿保持非 root。
-            # 检出目录属于 runner 用户，root 跑 git（result.json 的 git_sha 等）要先放行
-            # safe.directory，否则 git 直接报 dubious ownership。
-            run=(sudo -E env "PATH=$PATH" "HOME=$HOME" "XN_SCCACHE=off" \
-              "GIT_CONFIG_COUNT=1" \
-              "GIT_CONFIG_KEY_0=safe.directory" "GIT_CONFIG_VALUE_0=$PWD" \
-              "${run[@]}")
+            args+=(--sudo)
           fi
-          set +e
-          "${run[@]}" 2>&1 | tee "$log"
-          code=${PIPESTATUS[0]}
-          set -e
-          # 整类都因环境不满足被跳过是 hosted runner 的正常情况（没有 apk / qemu）；
-          # 脚本退 2 是为了防假绿，这里降级成告警。但参数 / 用法错误也退 2，必须先
-          # 确认输出里确实有「全部跳过」，否则会把「一条没跑」吞成绿色。
-          if [ "$code" -eq 2 ]; then
-            if grep -q '全部 .* 条因环境不满足被跳过' "$log"; then
-              echo "::warning::$suite 的条目全部因环境不满足被跳过（hosted runner 没有 apk/qemu）"
-              exit 0
-            fi
-            echo "::error::run.sh 退 2，但不是「全部跳过」（多半是参数/用法错误），按失败处理"
-          fi
-          exit "$code"
+          ./xn/ci.sh "${args[@]}"
       # unified 是 sudo：cargo 会把 target/ 与 .cargo-home/ 写成 root 所有，后面的
       # 非 root 步骤（覆盖校验 / 打包 / 上传）再读同一批目录会 Permission denied。
       - name: Restore workspace ownership after root tests
         if: always() && runner.os == 'Linux'
-        run: sudo chown -R "$(id -u):$(id -g)" .cargo-home target 2>/dev/null || true
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" .cache/xn-src/target .cache/xn-src/.cargo-home 2>/dev/null || true
       # 全套口径的**第二道检查**：registry 里本次该跑的每一条，都必须有 result.json。
       # 被选中却没产出结果 = 少跑了，直接红（unified 本身失败时只告警，别掩盖首错）。
       - name: Verify full-suite coverage
         if: always()
         env:
           SUITE: ${{ inputs.suite }}
-          SHARD: ${{ matrix.shard }}
           RUN_OUTCOME: ${{ steps.unified.outcome }}
         run: |
-          set -euo pipefail
-          # 两个条件分开报：只有 last-report.md 缺失时原来的文案会说「没有
-          # target/test-runs」，把「跑了但没汇总」误报成「一条都没跑」。
-          if [ ! -d target/test-runs ]; then
-            echo "没有 target/test-runs（unified 一条都没跑起来）；跳过覆盖校验"
-            exit 0
-          fi
-          if [ ! -f target/test-runs/last-report.md ]; then
-            echo "有 target/test-runs 但没有 last-report.md（unified 被硬杀 / 没跑到汇总）；跳过覆盖校验"
-            exit 0
-          fi
-          scripts/test/run.sh list --json > "$RUNNER_TEMP/registry.json"
-          python3 - "$RUNNER_TEMP/registry.json" "$SUITE" "$RUN_OUTCOME" "$SHARD" <<'PY'
-          import collections
-          import glob
-          import json
-          import sys
-
-          entries = json.load(open(sys.argv[1], encoding="utf-8"))
-          suite, outcome, shard = sys.argv[2], sys.argv[3], sys.argv[4]
-          active = [e for e in entries if e.get("status") == "active"]
-
-          if suite == "all":
-              expected = [e for e in active
-                          if e["category"] in ("unit", "smoke", "e2e")]
-          elif suite in ("pr", "nightly", "release", "manual"):
-              expected = [e for e in active if e["tier"] == suite]
-          else:
-              expected = [e for e in active if e["category"] == suite]
-          # 分片：core = unit+smoke，e2e = e2e。`all` / `nightly` 必带分片。
-          if suite in ("all", "nightly") and shard in ("core", "e2e"):
-              if shard == "core":
-                  expected = [e for e in expected if e["category"] in ("unit", "smoke")]
-              else:
-                  expected = [e for e in expected if e["category"] == "e2e"]
-          expected_ids = {e["id"] for e in expected}
-
-          actual = {}
-          for path in glob.glob("target/test-runs/*/result.json"):
-              try:
-                  result = json.load(open(path, encoding="utf-8"))
-              except (OSError, ValueError):
-                  continue
-              tid = (result.get("test") or {}).get("id")
-              if tid:
-                  actual[tid] = (result.get("run") or {}).get("status")
-
-          missing = sorted(expected_ids - set(actual))
-          extra = sorted(set(actual) - expected_ids)
-          statuses = collections.Counter(actual.values())
-          print("suite=%s%s：registry 应跑 %d 条，实际产出结果 %d 条（%s）" % (
-              suite, ("/"+shard) if shard else "", len(expected_ids), len(actual),
-              "，".join("%s=%d" % kv for kv in sorted(statuses.items())) or "无"))
-
-          def show(ids, limit=12):
-              if len(ids) <= limit:
-                  return ", ".join(ids)
-              return "%s …（共 %d 条）" % (", ".join(ids[:limit]), len(ids))
-
-          if missing:
-              msg = "以下条目被选中却没有 result.json：" + show(missing)
-              if outcome == "success":
-                  print("::error::" + msg)
-                  sys.exit(1)
-              print("::warning::" + msg)
-          if extra:
-              print("::warning::结果里有不在本次选择内的条目：" + show(extra))
-          if not statuses or set(statuses) <= {"skip", "env-error"}:
-              print("::warning::本次没有任何一条真正执行（hosted runner 缺环境）")
-          PY
+          ./xn/ci.sh verify --suite "$SUITE" --shard "$SHARD" --src "$XN_SRC" \
+            --outcome "$RUN_OUTCOME"
       # artifact / job summary 之外，汇总原文也要进 job 日志（失败时同样打）。
       - name: Print test report
         if: always()
-        run: |
-          set -euo pipefail
-          report=target/test-runs/last-report.md
-          if [[ ! -f "$report" ]]; then
-            echo "没有 ${report}（测试没跑到汇总就退出了）"
-            exit 0
-          fi
-          echo "::group::$report"
-          cat "$report"
-          echo "::endgroup::"
+        run: ./xn/ci.sh report --src "$XN_SRC"
       - name: Package test logs
         if: always()
         run: |
           set -euo pipefail
           out="xn-test-logs-${{ inputs.suite }}-${{ matrix.arch }}-${{ matrix.shard }}.tar.gz"
-          if [ ! -d target/test-runs ]; then
-            echo "没有 target/test-runs，跳过打包"
+          if [ ! -d .cache/xn-src/target/test-runs ]; then
+            echo "没有 .cache/xn-src/target/test-runs，跳过打包"
             exit 0
           fi
           tar -czf "$out" \
             --exclude='target/test-runs/*/artifacts' \
             --exclude='target/test-runs/*/artifacts/*' \
-            target/test-runs
+            -C .cache/xn-src target/test-runs
           du -h "$out"
       - name: Upload test logs
         if: always()

@@ -338,49 +338,71 @@ bin 上传失败时会把同名旧 bin 删掉，避免 compare 误用上一个 S
 ## 手动测试（测试 XN）
 
 [`xn-tests.yml`](../.github/workflows/xn-tests.yml) 是手动触发的统一测试入口，不在
-push / PR 自动跑。菜单、步骤、调用方式与上游仓库的 `.github/workflows/test.yml`
-一致（suite 语义见上游 `scripts/test/registry.toml`）。Actions → **测试 XN** →
-**Run workflow**：
+push / PR 自动跑。菜单、suite 语义、调用方式与上游仓库的 `.github/workflows/test.yml`
+一致，**驱动逻辑在本仓库的 [`ci.sh`](ci.sh)**：`suite` / `shard` 怎么映射到上游
+`scripts/test/run.sh`、每片多少预算、PGO 怎么预处理，只有这一处；workflow 只负责选
+runner、检出、装工具链、按 shard 起 job。Actions → **测试 XN** → **Run workflow**：
 
 | 输入 | 取值 | 含义 |
 | --- | --- | --- |
-| `suite` | `all`（默认） | 上游 registry 全部 active 条目（`run --all`，按上游口径**不含 pgo**）；所有 suite 都另跑本仓库离线测试 |
+| `suite` | `all`（默认） | **职能套件**：`core`（unit+smoke）+ `e2e` 两片，不含 bench / perf / pgo |
+| `suite` | `full` | **全量**：`core` / `e2e` / `bench` / `perf` / `pgo` 五片，覆盖 registry 全部 active 条目 |
 | `suite` | `nightly` / `pr` / `release` / `manual` | 按 tier 跑（`run --tier`） |
-| `suite` | `unit` / `smoke` / `e2e` / `bench` / `perf` | 按类目跑（`run --category`） |
-| `suite` | `pgo` | 先 `build-tuned.sh` 编 control + 优化产物，再跑 `run --category pgo` |
+| `suite` | `unit` / `smoke` / `e2e` / `bench` / `perf` / `pgo` | 按类目跑（`run --category`；`pgo` 以及 `full` 的 pgo 片先编 control + 优化产物） |
 | `keep_going` | 默认 `true` | 失败后继续跑完，结果仍按最差状态退出 |
+
+`full` 的 bench / perf / pgo 片各是**独立 job**，每片都带 `--deadline-minutes`（职能
+35 / bench·perf 330 / pgo 240）：hosted 单 job 硬上限 6h，跑多少算多少，到点后未执行的
+条目记 skip、报告与注解照常产出（不会「job 被硬杀、`last-report.md` 全丢」）。要一条
+不落地上 self-hosted；本仓库是 public，只用 hosted。
+
+本地跑同一套（脚本会自动找 `xn/.cache/xn-src` 或 `.cache/xn-src`，也可以 `--src`）：
+
+```bash
+./xn/ci.sh suites                          # 菜单 + 每片的 category / tier / 预算
+./xn/ci.sh plan --suite full               # full 会起哪五片
+./xn/ci.sh test --suite all                # 职能套件（与 workflow 的默认一致）
+./xn/ci.sh test --suite full --shard perf  # 只跑一片
+./xn/ci.sh test --suite pgo --sudo         # 先编 PGO 产物，再跑 pgo（Linux / root）
+./xn/ci.sh check-menu --suite full         # registry ↔ 菜单对拍（CI 的第一道硬检查）
+```
 
 触发规则：
 
-- 上游 ref 固定 `main`，需要仓库 secret `XN_REPO_TOKEN`（对 `leptonyu/xn` 至少
-  `contents:read`）。`repo tests` job 只跑本仓库 `xn/tests/run-all.sh`，不碰上游、
+- 布局与 `xn.yml` 一致：本仓库检出在 workspace 根，上游 `leptonyu/xn` 检出到
+  `.cache/xn-src`，两个 workflow 调的是同一个 `./xn/ci.sh`（`xn.yml` 的构建走
+  `./xn/ci.sh build`）。需要仓库 secret `XN_REPO_TOKEN`（对 `leptonyu/xn` 至少
+  `contents:read`）；`repo tests` job 只跑本仓库 `xn/tests/run-all.sh`，不碰上游、
   也不需要 token。
-- 与上游 `test.yml` 的差异只在 runner：上游是 `[self-hosted, linux, xn-nightly]` +
-  `XN_TEST_ENV=raw-linux`（Alpine、root）；本仓库是 public，跑 GitHub hosted
-  （ubuntu-24.04 x86_64 + macos-15 aarch64）。Linux 腿以 `sudo -E` 跑 unified，
-  netns / TUN / eBPF / perf rig 才能真跑；eBPF 条目由 `run.sh` 自己解析到
-  `env:vm-linux` 的特权 Alpine 容器后端，不再单起 `ci-ebpf.sh`（避免同一批 5 条
-  被跑两遍）。macOS 腿不带 root，Linux-only 条目记 skip。
-- `smoke` / `pgo` 只在 Linux 上起 job（eBPF 只支持 Linux；PGO 构建要 Linux 工具链），
-  其他 suite 加 macOS 腿（能真跑的主要是 aarch64 的 unit / bench，其余记 skip）。
+- runner：上游是 `[self-hosted, linux, xn-nightly]` + `XN_TEST_ENV=raw-linux`（Alpine、
+  root）；本仓库是 public，跑 GitHub hosted（ubuntu-24.04 x86_64 + macos-15 aarch64）。
+  Linux 腿以 `sudo -E`（`./xn/ci.sh test --sudo`）跑 unified，netns / TUN / eBPF / perf
+  rig 才能真跑；eBPF 条目由 `run.sh` 自己解析到 `env:vm-linux` 的特权 Alpine 容器后端，
+  不再单起 `ci-ebpf.sh`（避免同一批 5 条被跑两遍）。macOS 腿不带 root，Linux-only
+  条目记 skip。
+- `smoke` / `pgo` 与 `full` 的 bench / perf / pgo 片只在 Linux 上起 job（eBPF / PGO
+  工具链 / perf rig 只支持 Linux）；职能套件和 tier 类 suite 带 macOS 腿（能真跑的主要
+  是 aarch64 的 unit / e2e，其余记 skip）。
 - dlc 跟 `releases/latest`（`--fetch`；上游 xn 已删掉 `--fetch-latest` 别名）：上游
   `fixtures.lock.toml` 钉的是 dockerized-packages 的日期 tag（`vYYYYMMDD`），该 release
   会重建 / 消失，按锁会 404；latest 用同一次 release 的 `.sha256sum` 校验，实际 sha 仍
   记进 `result.json` 的 `inputs.fixtures`。
 - hosted runner 缺 Alpine / qemu / 专用内核的条目记 skip（= 上游 `all.sh` 在 CI 外的
-  口径），所以 unified 传 `--skip-env-error`；整类全部 skip 时脚本退 2，workflow 降级
+  口径），所以默认传 `--skip-env-error`；整类全部 skip 时 `run.sh` 退 2，`ci.sh` 降级
   成告警，但退 2 且输出里不是「全部跳过」（参数 / 用法错误）仍按失败处理，避免一条
   没跑却显示绿色。
-- 全套口径有**两道硬检查**，不是口头约定：
-  1. `Detect full test suite`：`run.sh list --json` 清点上游 registry 的 category / tier，
-     与本 workflow 的 suite 菜单对拍；上游新增一类而这里没跟进 → 红，提示同步菜单；
-  2. `Verify full-suite coverage`：跑完拿 registry 的应跑集合与
-     `target/test-runs/*/result.json` 对拍；被选中却没产出结果的条目 → 红（防“少跑了
-     一条还显示绿”；unified 本身失败时只告警，不掩盖首错）。
-- 报告：`run.sh` 的汇总落在 `target/test-runs/last-report.md`，job 日志里 `cat` 一遍，
-  同时打包成 artifact（public 仓库，日志先打 tar.gz）。hosted 单 job **硬上限 6h**，
-  `timeout-minutes` 固定 360（上游 self-hosted 是 1440）：`all` / `pgo` 在 hosted 上可能
-  跑不完全套，按 category 分开跑更稳。
+- 全套口径有**两道硬检查**（`xn/ci_checks.py`，不是口头约定）：
+  1. `check-menu`（CI 的 `Detect full test suite`）：`run.sh list --json` 清点上游
+     registry 的 category / tier，与 `xn/ci.sh` 的 suite 菜单对拍；上游新增一类而这里
+     没跟进 → 红，提示同步菜单；`full` 的五个 shard 必须覆盖 registry 的全部 category；
+  2. `verify`（CI 的 `Verify full-suite coverage`）：跑完拿 registry 的应跑集合与
+     `target/test-runs/*/result.json` 对拍；被选中却没产出结果的条目 → 红（防「少跑了
+     一条还显示绿」；unified 本身失败时只告警，不掩盖首错）。
+- 报告：`run.sh` 的汇总落在 `.cache/xn-src/target/test-runs/last-report.md`，
+  `./xn/ci.sh report` 打进 job 日志，同时打包成 artifact（public 仓库，日志先打 tar.gz）。
+- 改 workflow / 菜单时先跑 `./xn/tests/run-all.sh`：`xn/tests/ci.test.sh` 用假 registry
+  对拍 suite 表、full 的分片、`run.sh` 参数和两道硬检查；`xn/tests/workflow-tests.test.sh`
+  对拍 workflow 的 options / matrix / 步骤。
 
 ## 与上游的关系
 
