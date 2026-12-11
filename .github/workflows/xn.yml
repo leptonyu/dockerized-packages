@@ -26,7 +26,8 @@ run-name: "发布 XN · ${{ inputs.target || 'all' }} · compare=${{ inputs.comp
 # armv7 / macos-release / macos-tuned）：普通包先出，tuned 挂了不影响普通包；两档都往
 # 同一个 release 追加资产，资产名互不重叠。
 #
-# `compare` 下拉（默认 false）：
+# `compare` 下拉（手动 dispatch 默认 true；`schedule` / `repository_dispatch` 没有 inputs，
+# 按 false 处理，定时构建不跑对比）：
 #   true  两档 build 都成功、或标记命中已构建（skipped）后，`pgo.compare` 把两边的 bin
 #         取下来做同机 A/B（`xn/compare.sh` 摆成 build-tuned 的 run 目录，交给上游
 #         `compare-ci.sh --no-build`），不重编；skipped 的档用 xn-ci 里上次的 bin
@@ -37,6 +38,7 @@ run-name: "发布 XN · ${{ inputs.target || 'all' }} · compare=${{ inputs.comp
 #         不重复调（重复调会撞 root 拥有的 target/pgo/）。
 #         macOS 的产物是 Mach-O，退 `pgo.compare.size` 只比大小；armv7 交叉档没有
 #         同机 control / 采样，不跑。
+#   false 只编不跑 `pgo.compare`（只要出包时用；也是定时 / repository_dispatch 的默认）
 #   only  本轮完全不构建，直接从已发布的 `v<version>` release 里取普通 / tuned 两档
 #         runtime 包，用 `xn/fetch-bin.sh` 解出 xn 再跑 compare（target=all 时只跑包
 #         齐的那档；点名单个平台却缺包会直接报错）。给已经构建过（`xn-ci` 里没 bin）
@@ -52,6 +54,15 @@ run-name: "发布 XN · ${{ inputs.target || 'all' }} · compare=${{ inputs.comp
 # 的 `docker.yml`，重建并推 `ghcr.io/leptonyu/xn` / `ghcr.io/leptonyu/xn-web`。镜像只吃
 # `xn.x86_64-unknown-linux-gnu.tar.xz`，所以 `tuned` / armv7 / macOS 不参与；`skipped`
 # （这个 SHA 之前编过、资产和镜像都在）不重按。
+#
+# **构建时自动跑测试**：`check` 判定本轮真的**要编**（`changed=true`，含只有某一档 /
+# tuned 要补编）之后，`trigger-tests` 用同仓库的 `workflow_dispatch` 把 `xn-tests.yml`
+# （suite=all）**并发**按起来：测试自己 checkout 上游、从头跑套件，不等构建、不依赖产物，
+# 也不挡发布。标记全命中（`changed=false`）/ `compare=only`（那轮没编东西）不触发。
+# 派发用 `GITHUB_TOKEN` 的 `actions: write`（本文件已声明），不用 PAT；`workflow_dispatch`
+# 也是 GITHUB_TOKEN 触发时**唯一**能再起一个新 run 的派发方式（不受防递归限制）。
+# dispatch 的 inputs 会显示在本 public 仓库的 run 页面上，所以**不传**上游 SHA / ref，
+# 测试按默认 `main` 跑（与构建默认 ref 一致）。
 #
 # **禁止缓存上游任何东西**：本仓库是 public，`leptonyu/xn` 是 private。
 # actions/cache 的 key 和内容对 public 仓库可见/可下载，所以：
@@ -72,6 +83,8 @@ run-name: "发布 XN · ${{ inputs.target || 'all' }} · compare=${{ inputs.comp
 # 会先试 secret XN_VARS_TOKEN（fine-grained，Variables: read/write），再复用 XN_REPO_TOKEN
 # （classic PAT / repo scope 才能写本仓库变量），都不行只打 warning。
 # 发布到上游 v<Cargo.toml version> release（需要写权限的 XN_REPO_TOKEN）。
+# `permissions.actions: write` 是给 `trigger-tests` 派发 `xn-tests.yml` 用的（同仓库
+# `workflow_dispatch` 用 GITHUB_TOKEN 就够）。
 
 on:
   schedule:
@@ -104,7 +117,7 @@ on:
           只比尺寸；armv7 不跑） | only=完全不构建，直接用已发布 runtime 包里的 bin 单独跑
         type: choice
         required: true
-        default: "false"
+        default: "true"
         options:
           - "false"
           - "true"
@@ -459,6 +472,47 @@ jobs:
             echo "- x86_64 runtime 包: \`$x86_64\`"
             echo "- macOS runtime 包: \`$macos\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------- 测试
+  # 本轮**真的要编**（`changed=true`，含只有某一档 / tuned 要补编）就**并发**把
+  # 「测试 XN」按起来 —— 不等构建、不挡发布：`xn-tests.yml` 自己 checkout 上游、从头跑
+  # 套件，和本轮构建产物没有依赖关系（构建出的是 release 包，测试用的是源码）。
+  # 派发方式：同仓库 `workflow_dispatch`（`gh workflow run`），GITHUB_TOKEN 的
+  # `actions: write` 就够，不需要 PAT —— 而且 GITHUB_TOKEN 触发的 run 里，也只有
+  # `workflow_dispatch` / `repository_dispatch` 能再起一个新 run（其它事件会被防递归吞掉）。
+  # 不传 `xn_ref`：上游 SHA / 分支是私有信息，dispatch 的 inputs 会显示在本 public 仓库的
+  # run 页面上，所以测试按默认 `main` 跑（与构建的默认 ref 一致）。
+  # 标记全命中（`changed=false`）/ `compare=only` 不触发：那一轮没编东西。
+  # 派发失败只告警、不判红（发布本身没受影响），并附手动入口。
+  trigger-tests:
+    name: 触发 XN 测试（xn-tests.yml）
+    needs: [check]
+    if: |
+      always() &&
+      needs.check.result == 'success' &&
+      needs.check.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Dispatch xn-tests（suite=all）
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          for i in 1 2 3; do
+            if gh workflow run xn-tests.yml --repo "$GITHUB_REPOSITORY" --field suite=all; then
+              echo "已触发 xn-tests.yml（suite=all，与构建并发跑）"
+              {
+                echo "### XN 测试已自动触发"
+                echo
+                echo "- workflow：\`xn-tests.yml\` · suite=\`all\` · 与构建并发"
+                echo "- 进度：https://github.com/${GITHUB_REPOSITORY}/actions/workflows/xn-tests.yml"
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            [[ "$i" -lt 3 ]] && sleep $((i * 5))
+          done
+          echo "::warning::触发 xn-tests.yml 失败（GITHUB_TOKEN 需要 actions: write）；可手动跑：https://github.com/${GITHUB_REPOSITORY}/actions/workflows/xn-tests.yml"
 
   # ---------------------------------------------------------------- x86_64
   # 普通档和 tuned 档是**两个 job**：同时开跑，普通包先出；tuned 挂了也不影响普通包，

@@ -274,6 +274,12 @@ schedule 绑定：
   都不出镜像；`skipped`（这个 SHA 之前编过、资产和镜像都在）不重按。dispatch 重试 3 次，
   仍失败则本轮**变红**（发布本身已成功，但交付链没走完），也可手动跑上游
   `docker` workflow 补同一个 tag。
+- **编东西的那一轮自动跑测试**：`check` 判定本轮真的要编（`changed=true`，含只补某一档 /
+  tuned）后，`trigger-tests` 用同仓库 `workflow_dispatch` 把「测试 XN」（`xn-tests.yml`，
+  `suite=all`）**并发**按起来 —— 测试自己 checkout 上游、从头跑套件，不等构建、不依赖
+  产物、也不挡发布。标记全命中（没编东西）/ `compare=only` 不触发；派发用
+  `GITHUB_TOKEN` 的 `actions: write`（不用 PAT），失败只告警。不传上游 SHA / ref
+  （dispatch 的 inputs 在 public 仓库可见），测试按默认 `main` 跑。
 
 `xn` workflow 与 DNS/network 的每日 release 相互独立；它失败不会撤回其它 workflow 的资产。
 
@@ -312,12 +318,13 @@ root 拥有、非 root 写报告会 `Permission denied`，还白跑十几分钟�
 `socat iperf3 openssl jq iproute2`。gate 报告同样是 `target/pgo/compare-gate-<UTC>.md`；
 macOS / `--size-only` 自动跳过。
 
-手动 dispatch 的 `compare` 下拉：
+手动 dispatch 的 `compare` 下拉（默认 `true`；`schedule` / `repository_dispatch` 没有
+inputs，按 `false` 处理，定时构建只出包、不跑对比）：
 
 | 取值 | 行为 |
 | --- | --- |
-| `false`（默认） | 不跑 compare |
-| `true` | 本轮两档构建都成功（或命中已构建标记、skipped）后跑；skipped 的档用 `xn-ci` 里上次的 bin，bin 不全就报错（`force=true` 重编那一档） |
+| `true`（默认） | 本轮两档构建都成功（或命中已构建标记、skipped）后跑；skipped 的档用 `xn-ci` 里上次的 bin，bin 不全就报错（`force=true` 重编那一档） |
+| `false` | 只编不跑 compare（只要出包时用；也是定时触发的行为） |
 | `only` | **完全跳过构建**，从已发布 `v<version>` 的两档 runtime 包解出 bin 单独跑；`target=all` 时只跑包齐的那档，点名单个平台却缺包会在 `check` 里直接报错 |
 
 `compare=only` 适合构建已经完成、当时却没开 compare 的场景，或单纯想重跑一次 A/B。
@@ -338,13 +345,15 @@ bin 上传失败时会把同名旧 bin 删掉，避免 compare 误用上一个 S
 ./xn/compare.sh --target x86_64-unknown-linux-gnu --rounds 4
 ```
 
-## 手动测试（测试 XN）
+## 测试（测试 XN）
 
-[`xn-tests.yml`](../.github/workflows/xn-tests.yml) 是手动触发的统一测试入口，不在
-push / PR 自动跑。菜单、suite 语义、调用方式与上游仓库的 `.github/workflows/test.yml`
-一致，**驱动逻辑在本仓库的 [`ci.sh`](ci.sh)**：`suite` / `shard` 怎么映射到上游
-`scripts/test/run.sh`、每片多少预算、PGO 怎么预处理，只有这一处；workflow 只负责选
-runner、检出、装工具链、按 shard 起 job。Actions → **测试 XN** → **Run workflow**：
+[`xn-tests.yml`](../.github/workflows/xn-tests.yml) 是统一测试入口：**手动 dispatch**，
+外加「XN 发布」（`xn.yml`）**真的编东西的那一轮**自动按一次 `suite=all`（`xn.yml` 的
+`trigger-tests` job，与构建并发、不等产物）。push / PR 仍不跑。菜单、suite 语义、调用方式
+与上游仓库的 `.github/workflows/test.yml` 一致，**驱动逻辑在本仓库的 [`ci.sh`](ci.sh)**：
+`suite` / `shard` 怎么映射到上游 `scripts/test/run.sh`、每片多少预算、PGO 怎么预处理，
+只有这一处；workflow 只负责选 runner、检出、装工具链、按 shard 起 job。
+Actions → **测试 XN** → **Run workflow**：
 
 | 输入 | 取值 | 含义 |
 | --- | --- | --- |
@@ -372,6 +381,11 @@ runner、检出、装工具链、按 shard 起 job。Actions → **测试 XN** �
 
 触发规则：
 
+- 手动入口之外，`xn.yml` 的 `trigger-tests` 会在**本轮真的要编**（`check` 判定
+  `changed=true`，含只有某一档 / tuned 要补编）时派发一次 `suite=all`：同仓库
+  `workflow_dispatch`，用 `GITHUB_TOKEN` 的 `actions: write`（不用 PAT），与构建**并发**。
+  标记全命中（没编东西）/ `compare=only` 不触发；派发失败只告警。不传 `xn_ref`（上游
+  SHA / 分支是私有信息，dispatch 的 inputs 在 public 仓库可见），按默认 `main` 跑。
 - 布局与 `xn.yml` 一致：本仓库检出在 workspace 根，上游 `leptonyu/xn` 检出到
   `.cache/xn-src`，两个 workflow 调的是同一个 `./xn/ci.sh`（`xn.yml` 的构建走
   `./xn/ci.sh build`）。需要仓库 secret `XN_REPO_TOKEN`（对 `leptonyu/xn` 至少
@@ -443,7 +457,7 @@ runner、检出、装工具链、按 shard 起 job。Actions → **测试 XN** �
 - 发布路径有离线自测：`./xn/tests/publish-retry.test.sh`（临时假 `gh`，不联网、不构建），
   覆盖 502 重试、4xx 快速失败、自检发现不一致后重传。仓库级入口是
   `./xn/tests/run-all.sh`（顺带 `bash -n` 全仓脚本），新增 `*/tests/*.test.sh` 会被
-  自动发现。手动测试入口与菜单配置见上面的「手动测试（测试 XN）」。
+  自动发现。测试入口与菜单配置见上面的「测试（测试 XN）」。
 - `--release-repo` 指向非上游仓库时，只追加到已有 release，不会在别的仓库自动建 tag。
 - `--package-only` 不重跑构建，直接用 `target/<triple>/release/` 里现成的三个文件重传；
   缺文件就报错（先跑一次完整构建）。

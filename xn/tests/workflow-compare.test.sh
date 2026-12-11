@@ -75,8 +75,9 @@ printf '\n== 4) record 容忍跳过的普通档，但 compare=only 不记账\n'
 has "record 认 skipped 的 x86_64" \
 	"(needs.linux-x86_64.result == 'success' || needs.linux-x86_64.result == 'skipped')"
 has "record 排除 compare=only" "inputs.compare != 'only'"
-check "只有 record 看 changed" \
-	test "$(grep -c "changed == 'true'" "$wf")" -eq 1
+# changed 只给「收尾」用（record 记账 / trigger-tests 派发测试），build job 绝不靠它。
+check "只有 record 与 trigger-tests 看 changed" \
+	test "$(grep -c "changed == 'true'" "$wf")" -eq 2
 
 if ((fail)); then
 	printf '\n失败：workflow 不再满足「compare 可单独跑 / check 按子任务跳过」的约定\n' >&2

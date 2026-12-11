@@ -49,8 +49,10 @@ run-name: "测试 XN（${{ inputs.suite }}）"
 #   2. `Verify full-suite coverage`：跑完后拿 registry 的应跑集合与
 #      `.cache/xn-src/target/test-runs/*/result.json` 对拍；被选中却没产出结果的条目 → 红。
 #
-# 触发：只有手动 dispatch（上游 test.yml 也把自动触发全关了）；`full` 一天一轮在 hosted
-# 上要 6h+，不适合挂 schedule。
+# 触发：手动 dispatch，**以及**「XN 发布」（`xn.yml`）那一轮真的编东西（`check` 判定
+# `changed=true`）时由它的 `trigger-tests` job 用 `workflow_dispatch`（GITHUB_TOKEN +
+# `actions: write`）并发按起一次 `suite=all`（见 xn.yml 的「测试」段）。push / PR 仍不跑，
+# 也不挂 schedule：`full` 一天一轮在 hosted 上要 6h+，不适合定时。
 
 on:
   workflow_dispatch:
