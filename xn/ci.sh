@@ -332,10 +332,32 @@ cmd_test() {
 		return 0
 	fi
 
+	# 自检与真跑共用的身份前缀：hosted Linux 上的 netns / TUN / eBPF / perf rig 只有 root
+	# 能做；eBPF 条目会由 run.sh 解析到 env:vm-linux（特权 Alpine 容器）。checkout 属于
+	# runner 用户，root 跑 git（result.json 的 git_sha 等）要先放行 safe.directory。
+	# 空数组用 ${prefix[@]+...} 展开：macOS 的 bash 3.2 在 set -u 下会报 unbound。
+	local prefix=()
+	if $use_sudo; then
+		prefix=(sudo -E env "PATH=$PATH" "HOME=$HOME" "XN_SCCACHE=${XN_SCCACHE:-off}"
+			"GIT_CONFIG_COUNT=1"
+			"GIT_CONFIG_KEY_0=safe.directory" "GIT_CONFIG_VALUE_0=$src")
+	fi
+
 	if ! $skip_checks; then
 		note "== 上游自检：run.sh check / doctor"
 		( cd "$src" && "$runsh" check )
-		( cd "$src" && "$runsh" doctor )
+		# doctor 必须与真跑**同身份、同范围**：
+		#   * 身份：非 root 的 Linux 上 netns / veth / TUN / tc / eBPF 条目全被算成缺环境
+		#     （2026-12-11 run 48704127890 的日志因此是「26 条可跑 / 93 条缺环境」，而统一
+		#     入口其实是 `sudo -E` 跑的，真跑时它们大多能跑）；
+		#   * 范围：不分片会把 pgo / perf / bench 的缺环境算进 core 片的小结里。
+		# 老版本上游的 doctor 没有 --category / --tier（探测后再传，别把自检搞红）。
+		local docargs=(doctor)
+		if "$runsh" doctor --help 2>/dev/null | grep -q -- '--category'; then
+			for c in $cats; do docargs+=(--category "$c"); done
+			for t in $tiers; do docargs+=(--tier "$t"); done
+		fi
+		( cd "$src" && ${prefix[@]+"${prefix[@]}"} "$runsh" "${docargs[@]}" )
 	fi
 
 	if needs_pgo_artifacts "$suite" "$shard" && ! $skip_pgo; then
@@ -344,13 +366,7 @@ cmd_test() {
 
 	local cmd log_file code
 	if $use_sudo; then
-		# hosted Linux 上的 netns / TUN / eBPF / perf rig 只有 root 能做；eBPF 条目会由
-		# run.sh 解析到 env:vm-linux（特权 Alpine 容器）。checkout 属于 runner 用户，
-		# root 跑 git（result.json 的 git_sha 等）要先放行 safe.directory。
-		cmd=(sudo -E env "PATH=$PATH" "HOME=$HOME" "XN_SCCACHE=${XN_SCCACHE:-off}"
-			"GIT_CONFIG_COUNT=1"
-			"GIT_CONFIG_KEY_0=safe.directory" "GIT_CONFIG_VALUE_0=$src"
-			"$runsh" "${args[@]}")
+		cmd=("${prefix[@]}" "$runsh" "${args[@]}")
 	else
 		cmd=("$runsh" "${args[@]}")
 	fi

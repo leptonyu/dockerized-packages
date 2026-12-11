@@ -98,6 +98,14 @@ absent "没有照抄 self-hosted 的 1440" 'timeout-minutes: 1440'
 absent "没有照抄 self-hosted runner 标签" 'runs-on: [self-hosted'
 has "只给测量类装 iperf3" "matrix.shard == 'bench' || matrix.shard == 'perf'"
 
+printf '\n== 4b) macOS 腿补 Linux 客机环境（qemu + zig + zigbuild）\n'
+# 上游 `env:vm-linux` 在 macOS 上是 qemu + Alpine 客机；不装 qemu 时 79 条 Linux-only
+# 条目全是 ENV-ERROR。hosted macOS 没有 HVF，linux-vm.sh 会回落 TCG。
+has "macOS 腿装 qemu / zig / cargo-zigbuild" 'brew install qemu zig cargo-zigbuild'
+has "macOS 腿补 guest 的 aarch64-linux std" \
+	'rustup target add --toolchain "$toolchain" aarch64-unknown-linux-gnu'
+has "客机工具链只在 macOS 腿装" "if: runner.os == 'macOS'"
+
 printf '\n== 5) 全套口径的两道硬检查\n'
 has "清点上游 registry 的 category / tier" 'name: Detect full test suite'
 has "结果覆盖校验" 'name: Verify full-suite coverage'

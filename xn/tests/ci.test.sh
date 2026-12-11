@@ -252,6 +252,48 @@ XN_TEST_EXIT=1 XN_TEST_MSG='一条失败' \
 	"$ci" test --suite unit --src "$runtime" --offline >/dev/null 2>&1 || rc=$?
 check "有条目失败 → 退 1" test "$rc" -eq 1
 
+printf '\n== 9) 自检 doctor 与真跑同范围（--category / --tier）\n'
+# 不分片的 doctor 会把 pgo / perf 的缺环境算进 core 片的小结（2026-12-11 run 48704127890
+# 的「26 条可跑 / 93 条缺环境」就是非 root + 全量口径叠加出来的）。
+argvlog="$tmp/argv.log"
+dsrc="$tmp/doctor-src"
+mkdir -p "$dsrc/scripts/test" "$dsrc/target/test-runs/r"
+printf '# report\n' > "$dsrc/target/test-runs/last-report.md"
+cat > "$dsrc/scripts/test/run.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$XN_TEST_ARGV_LOG"
+case "${1:-}" in
+	doctor)
+		if [ "${2:-}" = "--help" ]; then
+			printf 'usage: run.sh doctor [--category {unit,smoke,e2e,bench,perf,pgo}] [--tier {...}]\n'
+		fi
+		;;
+esac
+exit 0
+EOF
+chmod +x "$dsrc/scripts/test/run.sh"
+: > "$argvlog"
+XN_TEST_ARGV_LOG="$argvlog" "$ci" test --suite all --shard core --src "$dsrc" --offline >/dev/null 2>&1
+check "all/core 的 doctor 带 --category unit / smoke" \
+	grep -qx -- 'doctor --category unit --category smoke' "$argvlog"
+: > "$argvlog"
+XN_TEST_ARGV_LOG="$argvlog" "$ci" test --suite manual --src "$dsrc" --offline >/dev/null 2>&1
+check "manual 的 doctor 带 --tier manual" grep -qx -- 'doctor --tier manual' "$argvlog"
+# 老上游的 doctor 没有 --category：不能因此把自检搞红。
+: > "$argvlog"
+mkdir -p "$tmp/old-src/scripts/test" "$tmp/old-src/target/test-runs/r"
+printf '# report\n' > "$tmp/old-src/target/test-runs/last-report.md"
+cat > "$tmp/old-src/scripts/test/run.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$XN_TEST_ARGV_LOG"
+exit 0
+EOF
+chmod +x "$tmp/old-src/scripts/test/run.sh"
+rc=0
+XN_TEST_ARGV_LOG="$argvlog" "$ci" test --suite all --shard core --src "$tmp/old-src" --offline >/dev/null 2>&1 || rc=$?
+check "上游 doctor 不认 --category 时退 0 且只调 doctor" test "$rc" -eq 0
+check "老上游的 doctor 不带过滤器" grep -qx -- 'doctor' "$argvlog"
+
 if ((fail)); then
 	printf '\nci.test.sh: 有检查失败\n' >&2
 	exit 1

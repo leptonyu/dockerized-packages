@@ -29,8 +29,13 @@ run-name: "测试 XN（${{ inputs.suite }}）"
 #     本仓库是 public，跑在 GitHub hosted（ubuntu-24.04 x86_64 + macos-15 aarch64）。
 #   * Linux 腿以 **root**（`sudo -E`，由 `xn/ci.sh --sudo` 套上）跑统一入口：netns / TUN /
 #     eBPF / perf rig 才能真跑；eBPF 条目由 run.sh 落到 `env:vm-linux` 的特权 Alpine
-#     容器后端（不另起 ci-ebpf.sh，避免同一条目跑两遍）。macOS 腿不带 root，Linux-only
-#     条目记 skip。
+#     容器后端（不另起 ci-ebpf.sh，避免同一条目跑两遍）。
+#   * macOS 腿不带 root；Linux-only 条目走上游 `env:vm-linux` 的 **qemu + Alpine 客机**：
+#     「Install guest VM toolchain」那步装 qemu / zig / cargo-zigbuild，ISO 按
+#     `fixtures.lock.toml` 由 linux-vm.sh 现下并校验。hosted macOS 没有 HVF → 回落 TCG，
+#     跑得慢，跑不完的条目由 `--deadline-minutes` 记 skip（不会把 job 拖红）。
+#     doctor 也按真跑身份（Linux 腿 `sudo -E`）和本片 category/tier 跑，日志里的
+#     「N 条可跑 / M 条缺环境」才对得上随后真跑的结果。
 #   * 缺环境（apk / qemu / 专用内核 / BTF）记 skip 而不是红（= 上游 `all.sh` 的口径）；
 #     「全部跳过」仍由 run.sh 退 2 暴露，`xn/ci.sh` 降级成告警，不吞假绿。
 #   * dlc 跟 `releases/latest`（`--fetch`）：fixtures.lock.toml 钉的是 dockerized-packages
@@ -182,6 +187,21 @@ jobs:
           rustup component add --toolchain "$toolchain" clippy rustfmt
       - name: Install cargo-nextest
         uses: taiki-e/install-action@nextest
+      - name: Install guest VM toolchain (macOS)
+        # 上游 `env:vm-linux` 在 macOS 上是 **qemu + Alpine 客机**：netns / veth / TUN / tc /
+        # eBPF 只能在 Linux 内核里验，macOS 腿没有它就只能把 79 条记 skip（doctor 里那一屏
+        # ENV-ERROR）。hosted macOS 没有 HVF（runner 自己就是 VM），上游 linux-vm.sh 会在
+        # HVF 起不来时自动回落 TCG：慢（本机 HVF 单跑 smoke.ebpf.host 4m25s，含冷编 guest
+        # 二进制），但真能跑 —— 比整类 skip 强；跑不完的条目由 `--deadline-minutes` 到点
+        # 记 skip，不会把 job 拖红。
+        # zig + cargo-zigbuild + aarch64-linux 的 std：把 guest 二进制编成 gnu（musl 的
+        # Alpine 客机靠 glibc compat loader 跑，见上游 docs/dev-environment.md）。
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          brew install qemu zig cargo-zigbuild
+          toolchain="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' .cache/xn-src/rust-toolchain.toml)"
+          rustup target add --toolchain "$toolchain" aarch64-unknown-linux-gnu
       - name: Install perf tools
         # hosted runner 没装 iperf3：bench / perf 条目直接 FileNotFoundError。只给会跑
         # 这两类的 job 装（full 的 bench/perf 片、manual/bench/perf suite）。
