@@ -1,4 +1,4 @@
-FROM docker.io/library/node:24.22.3-bookworm-slim
+FROM docker.io/library/node:26.15.0-bookworm-slim
 
 ARG DSH_VERSION=0.3.0-rc.2
 ARG TERRAFORM_VERSION=1.16.4
