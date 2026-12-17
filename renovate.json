@@ -16,6 +16,15 @@
       ]
     }
   ],
+  "packageRules": [
+    {
+      "description": "Allow RC versions published outside the npm latest tag",
+      "matchPackageNames": [
+        "@deepseek-ai/dsh"
+      ],
+      "respectLatest": false
+    }
+  ],
   "lockFileMaintenance": {
     "enabled": true,
     "automerge": true
