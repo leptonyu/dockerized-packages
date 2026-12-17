@@ -8,6 +8,7 @@ on:
       - 'restic/**'
       - 'tor/**'
       - 'kubectl/**'
+      - 'dsh/**'
   pull_request:
     branches-ignore:
     - main
@@ -15,6 +16,7 @@ on:
       - 'restic/**'
       - 'tor/**'
       - 'kubectl/**'
+      - 'dsh/**'
 
 jobs:
   changes:
@@ -36,6 +38,7 @@ jobs:
               - 'restic/**'
               - 'tor/**'
               - 'kubectl/**'
+              - 'dsh/**'
       - id: reduce
         run: |
           echo '${{ toJson(steps.filter.outputs) }}' | tee changes.json
@@ -67,6 +70,9 @@ jobs:
         case "${{ matrix.container }}" in
           tor)
             RELEASE_VERSION=$(date +%Y%m%d)
+            ;;
+          dsh)
+            RELEASE_VERSION="$(awk -F= '/^ARG DSH_VERSION=/{print $2}' ${{ matrix.container }}/Dockerfile)"
             ;;
           *)
             RELEASE_VERSION="$(awk -F: '/^FROM /{ver=$2} END{print ver}' ${{ matrix.container }}/Dockerfile)"

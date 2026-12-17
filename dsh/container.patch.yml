@@ -1,0 +1,7 @@
+- id: sandbox
+  config:
+    runnerCommand:
+      - /usr/local/bin/bwrap-deny-read.sh
+    runnerFailureSignatures:
+      - 'bwrap: '
+      - 'bwrap-deny-read: '
