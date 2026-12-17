@@ -1,9 +1,13 @@
 FROM docker.io/library/node:26.15.0-bookworm-slim
 
-ARG DSH_VERSION=0.3.0-rc.2
-ARG TERRAFORM_VERSION=1.16.4
-ARG KUBECTL_VERSION=1.37.4
-ARG UV_VERSION=0.13.15
+# renovate: datasource=npm depName=dsh packageName=@deepseek-ai/dsh versioning=semver
+ARG DSH_VERSION=0.3.0-rc.3
+# renovate: datasource=github-releases depName=terraform packageName=hashicorp/terraform versioning=semver
+ARG TERRAFORM_VERSION=1.17.3
+# renovate: datasource=github-releases depName=kubectl packageName=kubernetes/kubernetes versioning=semver
+ARG KUBECTL_VERSION=1.38.0
+# renovate: datasource=pypi depName=uv versioning=pep440
+ARG UV_VERSION=0.13.17
 ARG TARGETARCH
 ARG DSH_UID=501
 ARG DSH_GID=20

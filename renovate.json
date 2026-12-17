@@ -4,6 +4,18 @@
     "config:recommended",
     ":dependencyDashboard"
   ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Update dsh Dockerfile ARG versions",
+      "managerFilePatterns": [
+        "/^dsh\\/Dockerfile$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: packageName=(?<packageName>\\S+))?(?: versioning=(?<versioning>\\S+))?\\nARG \\w+_VERSION=(?<currentValue>\\S+)"
+      ]
+    }
+  ],
   "lockFileMaintenance": {
     "enabled": true,
     "automerge": true
