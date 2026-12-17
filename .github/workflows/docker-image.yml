@@ -98,3 +98,4 @@ jobs:
           icymint/${{matrix.container}}:v${{ steps.get_ver.outputs.ver }}
           icymint/${{matrix.container}}:${{ steps.get_ver.outputs.ver }}
           icymint/${{matrix.container}}:latest
+          ${{ matrix.container == 'dsh' && 'icymint/dsh:next' || '' }}
