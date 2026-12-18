@@ -7,7 +7,7 @@ ARG TERRAFORM_VERSION=1.17.3
 # renovate: datasource=github-releases depName=kubectl packageName=kubernetes/kubernetes versioning=semver
 ARG KUBECTL_VERSION=1.38.0
 # renovate: datasource=pypi depName=uv versioning=pep440
-ARG UV_VERSION=0.13.17
+ARG UV_VERSION=0.14.0
 ARG TARGETARCH
 ARG DSH_UID=501
 ARG DSH_GID=20
