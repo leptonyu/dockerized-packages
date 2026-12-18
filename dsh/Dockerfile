@@ -1,4 +1,4 @@
-FROM docker.io/library/node:26.15.0-bookworm-slim
+FROM docker.io/library/node:26.15.1-bookworm-slim
 
 # renovate: datasource=npm depName=dsh packageName=@deepseek-ai/dsh versioning=semver
 ARG DSH_VERSION=0.3.0-rc.4
