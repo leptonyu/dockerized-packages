@@ -189,12 +189,12 @@ check_file() {
 		xn_fake.txt)
 			[ "$n" -eq 2 ] || die "xn_fake.txt 应该只有 2 条，实际 ${n} 条"
 			grep -qx '198.18.0.0/15' "$file" || die "xn_fake.txt 缺少 198.18.0.0/15"
-			grep -qx 'fc00::/18' "$file" || die "xn_fake.txt 缺少 fc00::/18"
+			grep -qx '2001:2::/48' "$file" || die "xn_fake.txt 缺少 2001:2::/48"
 			;;
 		xn_us.txt | xn_vpn.txt)
 			# fake DNS 段必须在：home 的 split 依赖它覆盖 198.18.0.0/15
 			grep -qx '198.18.0.0/15' "$file" || die "$(basename "$file") 缺少 fake 段 198.18.0.0/15"
-			grep -qx 'fc00::/18' "$file" || die "$(basename "$file") 缺少 fake 段 fc00::/18"
+			grep -qx '2001:2::/48' "$file" || die "$(basename "$file") 缺少 fake 段 2001:2::/48"
 			;;
 		xn_allow.txt | xn_cn.txt | xn_block.txt | xn_block_orig.txt | xn_block_all.txt)
 			grep -q '\.' "$file" || die "$(basename "$file") 没有 IPv4 条目"

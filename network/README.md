@@ -13,7 +13,7 @@ x86_64 包，不再需要本地提交名单快照。
 | `xn_block_orig.txt` | 原来的 `xn_block`（不含 scanner） | `block_raw` 精确 subtract `non_public`（当前 1,665 条） |
 | `xn_block_all.txt` | 全量扫描器封禁（原始版本） | `block_raw` + OpenFilters/internet-scanners 的 active `cidr/`（当前 93 个文件，17,567 条） |
 | `xn_cn.txt` | CN 侧路由/旧 policy 的 `xn_cn` | `cn ∩ us` |
-| `xn_fake.txt` | fake DNS / split 用 | `198.18.0.0/15`、`fc00::/18` |
+| `xn_fake.txt` | fake DNS / split 用 | `198.18.0.0/15`、`2001:2::/48` |
 | `xn_us.txt` | `ebpf.split[].cidr_file`：eBPF split 表 | `us_public`（`us` 精确 subtract `non_public`）+ fake |
 | `xn_vpn.txt` | 旧 policy / 路由表 | `xn_us` + `192.160.0.0/11` + `10.78.0.0/15` |
 | `xn_allow.txt` | `inbound_jail.allow_cidrs_file`：入站 jail 来源白名单 | Cloudflare + CloudFront `CLOUDFRONT_ORIGIN_FACING`，已合并去重（新增） |
@@ -69,7 +69,7 @@ x86_64 包，不再需要本地提交名单快照。
 - `xn_block`：pipeline 里先对 `block_all` 做 `shrink_small_nets`，再
   `subtract non_public`；过滤放在 shrink 之后，保证聚合结果也不含非公网段。
 - `xn_us`：过滤放在中间层 `us_public`（`us` 用 `subtract` 去掉 `non_public`），
-  然后 `xn_us` 直接并 `fake`。`198.18.0.0/15` / `fc00::/18` 是 fake DNS 段，虽然
+  然后 `xn_us` 直接并 `fake`。`198.18.0.0/15` / `2001:2::/48` 是 fake DNS 段，虽然
   不是公网，但必须保留，所以不能在 `xn_us` 之后再过滤。
 - `xn_block_all`：用 `block_raw` + scanner，**不做** shrink / `non_public` 过滤，
   保持原始版本。

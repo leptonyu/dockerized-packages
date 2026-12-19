@@ -214,7 +214,7 @@ pipeline:
       - op: shrink_small_nets
 
   # xn_us 的过滤放在中间层：先把 us 里的 non_public 去掉，再直接并 fake。
-  # fake 本身是 198.18.0.0/15 / fc00::/18（非公网），必须在过滤之后相加。
+  # fake 本身是 198.18.0.0/15 / 2001:2::/48（非公网），必须在过滤之后相加。
   - name: us_public
     input:
       - pipeline: us
@@ -231,7 +231,7 @@ pipeline:
         inline:
           content: |
             198.18.0.0/15
-            fc00::/18
+            2001:2::/48
     output:
       file: xn_fake.txt
 
