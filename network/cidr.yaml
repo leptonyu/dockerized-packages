@@ -268,6 +268,7 @@ pipeline:
       - source: country_asn
         country_asn:
           asn:
+            - "AS399358"  # Anthropic
             - "AS211298"  # MEASUREMENT
             - "AS398324"  # Censys
             - "AS398722"  # Censys
