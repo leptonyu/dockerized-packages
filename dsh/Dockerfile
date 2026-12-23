@@ -1,7 +1,7 @@
 FROM docker.io/library/node:26.15.1-bookworm-slim
 
 # renovate: datasource=npm depName=dsh packageName=@deepseek-ai/dsh versioning=semver
-ARG DSH_VERSION=0.3.0-rc.4
+ARG DSH_VERSION=0.3.0-rc.5
 # renovate: datasource=github-releases depName=terraform packageName=hashicorp/terraform versioning=semver
 ARG TERRAFORM_VERSION=1.17.3
 # renovate: datasource=github-releases depName=kubectl packageName=kubernetes/kubernetes versioning=semver
