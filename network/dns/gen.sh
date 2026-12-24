@@ -165,7 +165,7 @@ emit_dlc(){
 	size="$(wc -c < dlc.dat | tr -d ' ')"
 	[ "$size" -gt 5000000 ] || { echo "gen.sh: dlc.dat 只有 ${size} 字节，疑似生成失败" >&2; exit 1; }
 	# 只发裸 xz（解压即 protobuf）：单成员 tar 的 dlc.tar.xz 已下线
-	xz -c dlc.dat > dlc.dat.xz
+	xz --block-size=1GiB --lzma2=dict=1MiB -c dlc.dat > dlc.dat.xz
 	sha256sum dlc.dat > dlc.dat.sha256sum
 	sha256sum dlc.dat.xz > dlc.dat.xz.sha256sum
 }

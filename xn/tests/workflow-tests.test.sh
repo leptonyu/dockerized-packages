@@ -91,6 +91,7 @@ for shard in core e2e bench perf pgo; do
 	has "full matrix 有 $shard 片" "\"shard\":\"$shard\""
 done
 has "职能套件有 macOS 腿" '"runner":"macos-15","arch":"aarch64","shard":"core"'
+has "aarch64 两条分片共用并发组串行" "matrix.arch == 'aarch64' && 'macos' || matrix.shard"
 has "smoke / pgo 只起 Linux 腿" "inputs.suite == 'smoke' || inputs.suite == 'pgo'"
 # 职能套件分片后实测 ~28min，40 是硬上限；bench / perf / pgo 才要 6h。
 has "职能 40min / 其余 360min" '&& 360 || 40'

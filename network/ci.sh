@@ -213,7 +213,7 @@ for f in \
 	xn_us.txt \
 	xn_vpn.txt \
 	xn_allow.txt; do
-	xz -c "$f" >"$f.xz"
+	xz --block-size=1GiB --lzma2=dict=1MiB -c "$f" >"$f.xz"
 	sha256sum "$f.xz" >"$f.xz.sha256sum"
 done
 

@@ -126,6 +126,12 @@ jobs:
     # bench / perf / pgo 片与 manual / bench / perf / pgo suite 才要 6h。
     # 每片的 `--deadline-minutes` 由 xn/ci.sh 给出，比这里小（见文件头）。
     timeout-minutes: ${{ (matrix.shard == 'bench' || matrix.shard == 'perf' || matrix.shard == 'pgo' || inputs.suite == 'manual' || inputs.suite == 'bench' || inputs.suite == 'perf' || inputs.suite == 'pgo') && 360 || 40 }}
+    # macOS arm64 hosted runner 容量有限：两条 aarch64 分片同时排队时，后一条等满
+    # 15 分钟会被 GitHub 以 “not acquired by Runner” 取消。它们共用一个并发组串行；
+    # x86_64 分片按 shard 分组，仍然并行。
+    concurrency:
+      group: "xn-tests-${{ github.run_id }}-${{ matrix.arch == 'aarch64' && 'macos' || matrix.shard }}"
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
