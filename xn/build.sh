@@ -237,6 +237,14 @@ while (($#)); do
 	esac
 done
 
+# 上游 pgo.sh 把 XN_ICF=1 当作 PGO use（最终链接）的 ICF 开关（追加
+# -Wl,--icf=safe）。wrapper 自己的 --icf / XN_ICF=<safe|all|none> 则是 BOLT
+# 的 --icf 模式：`1` 要留在环境里透传给 pgo.sh，不能当 BOLT 模式传给
+# release.sh（PGO-only 下会被忽略并告警，开 BOLT 时 bolt.sh 也只认三种模式）。
+pgo_icf=0
+if [[ "${XN_ICF:-}" == "1" ]]; then pgo_icf=1; fi
+if [[ "$icf" == "1" ]]; then icf=""; fi
+
 # 路径统一成绝对路径；--src 相对当前目录。
 abs_dir() { # $1=path $2=默认目录（不存在则相对它）
 	local p="$1"
@@ -715,7 +723,11 @@ if ! $package_only; then
 		printf 'tests=%s\n' "$tests"
 		printf 'event=%s\n' "${event:-<release.sh default>}"
 		printf 'freq=%s\n' "${freq:-<release.sh default>}"
-		printf 'icf=%s\n' "${icf:-all}"
+		if (( pgo_icf )); then
+			printf 'icf=safe\n'
+		else
+			printf 'icf=%s\n' "${icf:-<none>}"
+		fi
 		printf 'release_repo=%s\n' "$release_repo"
 		printf 'release_tag=%s\n' "${tag:-<none>}"
 		printf 'note=打包由上游 release.sh --pack 完成（tuned 档加 --tuned；交叉档普通编译无 PGO）\n'

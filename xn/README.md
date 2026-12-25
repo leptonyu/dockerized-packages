@@ -153,6 +153,9 @@ SHA256SUMS                                        # 上游生成的汇总，只�
   先跑 `tune-tun.sh --check`，没有 `/dev/net/tun` / netns / 免密 sudo 直接红；merge 后的
   门禁要求 `TunDeviceImpl` / `tx_agg` 计数非零（`pgo-profile-gate.py --require-tun`）。
   server/client profraw 必须落盘；profile 不合格（空 / 缺真 TUN）会在 optimize 前失败。
+- **PGO 链接 ICF**：x86_64 tuned job 设 `XN_ICF=1`，上游 `pgo.sh use` 只在 PGO 最终
+  链接追加 `-Wl,--icf=safe`（instrument / 采样不加）；仍 PGO-only，不开 BOLT。strip
+  保持 `[profile.release]` 的 `strip=true`（不设 `CARGO_PROFILE_RELEASE_STRIP`）。
 - **trace 包**：`trace-files.txt` 列出的诊断文件（各步骤日志、`manifest.tsv`、`bolt.env`、
   `hot-functions.tsv`、`xn.fdata` 等）+ `xn.tuned.env` + 两份清单 +（可选）`build.log` /
   `build-info.txt`。`trace-replay-files.txt` 里列的 `perf.data` / `xn.stage2` **只留清单、

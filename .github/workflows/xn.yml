@@ -638,6 +638,10 @@ jobs:
       # GOAL-121：交付 profile 在 loopback 套件后追加一条真 TUN 采样腿（t1：netns +
       # veth + 两个真 TUN + iperf3）。只在 job 里开，release.sh 本机默认不变。
       XN_TUN_SAMPLE: "1"
+      # 与 424 tuned CI 对齐：上游 pgo.sh 只在 PGO use 的最终链接加
+      # -Wl,--icf=safe（instrument / 采样不加）；仍 PGO-only，不开 BOLT。
+      # strip 保持 [profile.release] 的 strip=true（不设 CARGO_PROFILE_RELEASE_STRIP）。
+      XN_ICF: "1"
     steps:
       - uses: actions/checkout@v7
       - name: Checkout upstream xn
