@@ -28,10 +28,10 @@ run-name: "发布 XN · ${{ inputs.target || 'all' }} · compare=${{ inputs.comp
 #
 # `compare` 下拉（手动 dispatch 默认 true；`schedule` / `repository_dispatch` 没有 inputs，
 # 按 false 处理，定时构建不跑对比）：
-#   true  两档 build 都成功、或标记命中已构建（skipped）后，`pgo.compare` 把两边的 bin
-#         取下来做同机 A/B（`xn/compare.sh` 摆成 build-tuned 的 run 目录，交给上游
-#         `compare-ci.sh --no-build`），不重编；skipped 的档用 xn-ci 里上次的 bin
-#         （同一 SHA；bin 不全就报错，`force=true` 重编）。t1 之后还会跑 **gate 三拓扑
+#   true  两档 build 都成功、或标记命中已构建（skipped）后，`pgo.compare` 用
+#         `xn/fetch-bin.sh` 从发布 tag 的 runtime 包解出两边 bin 做同机 A/B
+#         （`xn/compare.sh` 摆成 build-tuned 的 run 目录，交给上游
+#         `compare-ci.sh --no-build`），不重编。t1 之后还会跑 **gate 三拓扑
 #         A/B**（`pgo.compare-gate`：r0-mwss-raw / r0-mwss-ws / r0-two-proc，需要
 #         socat/iperf3/openssl）—— 由上游 `scripts/test/pgo/compare.sh` 认
 #         `XN_PGO_GATE=1` 在 compare-ci 的 root 重入里自己跑，`xn/compare.sh` 只透传、
@@ -41,10 +41,10 @@ run-name: "发布 XN · ${{ inputs.target || 'all' }} · compare=${{ inputs.comp
 #   false 只编不跑 `pgo.compare`（只要出包时用；也是定时 / repository_dispatch 的默认）
 #   only  本轮完全不构建，直接从已发布的 `v<version>` release 里取普通 / tuned 两档
 #         runtime 包，用 `xn/fetch-bin.sh` 解出 xn 再跑 compare（target=all 时只跑包
-#         齐的那档；点名单个平台却缺包会直接报错）。给已经构建过（`xn-ci` 里没 bin）
+#         齐的那档；点名单个平台却缺包会直接报错）。给已经构建过
 #         的 SHA 补对比、或重跑 A/B 时用这个；发布包在，就不依赖本轮构建。
-# compare=true 的 bin 和对比报告仍经私有上游仓库的固定 prerelease `xn-ci` 中转
-# （单 tag，`--clobber` 覆盖，不累积）；compare=only 的 bin 直接来自发布包。
+# 两种 compare 的 bin 都从发布 tag 的 runtime 包解出（compare=true 就是这一轮 build
+# 刚发布的），不另建临时 release；对比报告只在 job 日志里看。
 #
 # **记账只看普通档**：x86_64 / armv7 / macOS 三个普通 job 都是 success 或 skipped
 # （skipped = 之前已编过）才写 `XN_LAST_MAIN_SHA`（tuned 不参与，失败了也不会把整轮判死）。
@@ -73,8 +73,8 @@ run-name: "发布 XN · ${{ inputs.target || 'all' }} · compare=${{ inputs.comp
 #     固定字符串 —— key/内容里都不出现上游 SHA 或源码。check 据此识别哪些子任务已经
 #     完成并跳过，只编缺的那些（非 main ref / force=true 时忽略标记，一律重编）。
 # **artifact 同理**：public 仓库的 artifact 对所有人可下载，所以构建产物（tar.xz / .bin）
-# 一律不进 artifact，只发私有上游 release；compare=true 的 bin / 报告走 `xn-ci` prerelease，
-# compare=only 则从已发布的 runtime 包解出 bin，同样不落 public 存储。
+# 一律不进 artifact，只发私有上游 release；compare 的 bin 从同一份发布包解出，
+# 对比报告只打 job 日志，同样不落 public 存储。
 # 新增 cache / artifact 时先问：这东西是不是从 leptonyu/xn 来的？
 #
 # 触发：每小时检查上游 main SHA；每个 build job 成功后写自己的 `xn-built-<sha256>-<job>`
@@ -179,19 +179,6 @@ jobs:
             echo "::error::XN_REPO_TOKEN 对 leptonyu/xn 没有写权限；创建/更新 v<version> release 需要 contents:write"
             exit 1
           fi
-      - name: Prepare private CI release（compare=true 的 bin / 报告中转）
-        # public 仓库的 artifact 不能承载私有上游的产物。compare=true 的 bin / 对比报告
-        # 走私有上游仓库里**一个固定 prerelease** `xn-ci`：每次 --clobber 覆盖，不会越积越多。
-        # compare=only 不靠它取 bin（直接从发布包解），但报告归档仍需要这个 release 存在。
-        env:
-          GH_TOKEN: ${{ secrets.XN_REPO_TOKEN }}
-        run: |
-          set -euo pipefail
-          gh release view xn-ci --repo leptonyu/xn >/dev/null 2>&1 && exit 0
-          gh release create xn-ci --repo leptonyu/xn --prerelease \
-            --title "xn CI 临时产物（pgo.compare）" \
-            --notes "发布 workflow 的 compare 中转站：普通/tuned bin + 对比报告，每次 --clobber 覆盖。可随时删除，下次 compare 会重建。" \
-            >/dev/null
       - name: Resolve target
         id: target
         env:
@@ -407,7 +394,7 @@ jobs:
           TAG: ${{ steps.release.outputs.tag }}
         run: |
           set -euo pipefail
-          # compare=only 不重编，也不要求 xn-ci 里有 bin：直接从发布 tag 的 runtime 包取。
+          # compare=only 不重编：直接从发布 tag 的 runtime 包取。
           # 这里只清点哪一档的普通 + tuned 包都在，compare job 只跑齐的那档。
           assets="$(gh release view "$TAG" --repo leptonyu/xn --json assets --jq '.assets[].name' 2>/dev/null || true)"
           has() { grep -qxF -- "$1" <<<"$assets"; }
@@ -590,29 +577,6 @@ jobs:
             --target x86_64-unknown-linux-gnu \
             --flavor release \
             --publish
-      - name: 上传 bin 到私有 release（compare 用）
-        # 不放 public artifact：这里传的是私有上游的二进制。
-        # 每轮都传：compare=true / 报告归档都靠 xn-ci；compare=only 不走这里。
-        # compare=true 时上传失败会红（对比要靠它）；其余时候只警告，不连累发布。
-        continue-on-error: ${{ inputs.compare != 'true' }}
-        env:
-          GH_TOKEN: ${{ secrets.XN_REPO_TOKEN }}
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          files=(xn/dist/*.bin)
-          (( ${#files[@]} )) || { echo "::warning::没有 .bin 产物，compare 会缺这一组"; exit 0; }
-          for i in 1 2 3 4; do
-            gh release upload xn-ci "${files[@]}" --repo leptonyu/xn --clobber && exit 0
-            sleep $((i * 2))
-          done
-          # 传不上去就把同名旧 bin 删掉：否则 compare 可能拿到上一个 SHA 的旧 bin。
-          for f in "${files[@]}"; do
-            gh release delete-asset xn-ci "$(basename "$f")" --repo leptonyu/xn --yes \
-              >/dev/null 2>&1 || true
-          done
-          echo "::error::上传 bin 到私有 release xn-ci 失败"
-          exit 1
       - name: 记已构建标记（x86_64 普通）
         # 每个 build job 成功后各存一份标记：下一轮 check 只跳过已完成的子任务。
         # 只写固定字符串 —— cache 内容对 public 仓库可见，不能写上游 SHA / 源码。
@@ -744,29 +708,6 @@ jobs:
             --target x86_64-unknown-linux-gnu \
             --flavor tuned \
             --publish
-      - name: 上传 bin 到私有 release（compare 用）
-        # 不放 public artifact：这里传的是私有上游的二进制。
-        # 每轮都传：compare=true / 报告归档都靠 xn-ci；compare=only 不走这里。
-        # compare=true 时上传失败会红（对比要靠它）；其余时候只警告，不连累发布。
-        continue-on-error: ${{ inputs.compare != 'true' }}
-        env:
-          GH_TOKEN: ${{ secrets.XN_REPO_TOKEN }}
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          files=(xn/dist/*.bin)
-          (( ${#files[@]} )) || { echo "::warning::没有 .bin 产物，compare 会缺这一组"; exit 0; }
-          for i in 1 2 3 4; do
-            gh release upload xn-ci "${files[@]}" --repo leptonyu/xn --clobber && exit 0
-            sleep $((i * 2))
-          done
-          # 传不上去就把同名旧 bin 删掉：否则 compare 可能拿到上一个 SHA 的旧 bin。
-          for f in "${files[@]}"; do
-            gh release delete-asset xn-ci "$(basename "$f")" --repo leptonyu/xn --yes \
-              >/dev/null 2>&1 || true
-          done
-          echo "::error::上传 bin 到私有 release xn-ci 失败"
-          exit 1
       - name: 记已构建标记（x86_64 PGO）
         continue-on-error: true
         run: |
@@ -893,29 +834,6 @@ jobs:
             --target aarch64-apple-darwin \
             --flavor release \
             --publish
-      - name: 上传 bin 到私有 release（compare 用）
-        # 不放 public artifact：这里传的是私有上游的二进制。
-        # 每轮都传：compare=true / 报告归档都靠 xn-ci；compare=only 不走这里。
-        # compare=true 时上传失败会红（对比要靠它）；其余时候只警告，不连累发布。
-        continue-on-error: ${{ inputs.compare != 'true' }}
-        env:
-          GH_TOKEN: ${{ secrets.XN_REPO_TOKEN }}
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          files=(xn/dist/*.bin)
-          (( ${#files[@]} )) || { echo "::warning::没有 .bin 产物，compare 会缺这一组"; exit 0; }
-          for i in 1 2 3 4; do
-            gh release upload xn-ci "${files[@]}" --repo leptonyu/xn --clobber && exit 0
-            sleep $((i * 2))
-          done
-          # 传不上去就把同名旧 bin 删掉：否则 compare 可能拿到上一个 SHA 的旧 bin。
-          for f in "${files[@]}"; do
-            gh release delete-asset xn-ci "$(basename "$f")" --repo leptonyu/xn --yes \
-              >/dev/null 2>&1 || true
-          done
-          echo "::error::上传 bin 到私有 release xn-ci 失败"
-          exit 1
       - name: 记已构建标记（macOS 普通）
         continue-on-error: true
         run: |
@@ -985,29 +903,6 @@ jobs:
             --target aarch64-apple-darwin \
             --flavor tuned \
             --publish
-      - name: 上传 bin 到私有 release（compare 用）
-        # 不放 public artifact：这里传的是私有上游的二进制。
-        # 每轮都传：compare=true / 报告归档都靠 xn-ci；compare=only 不走这里。
-        # compare=true 时上传失败会红（对比要靠它）；其余时候只警告，不连累发布。
-        continue-on-error: ${{ inputs.compare != 'true' }}
-        env:
-          GH_TOKEN: ${{ secrets.XN_REPO_TOKEN }}
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          files=(xn/dist/*.bin)
-          (( ${#files[@]} )) || { echo "::warning::没有 .bin 产物，compare 会缺这一组"; exit 0; }
-          for i in 1 2 3 4; do
-            gh release upload xn-ci "${files[@]}" --repo leptonyu/xn --clobber && exit 0
-            sleep $((i * 2))
-          done
-          # 传不上去就把同名旧 bin 删掉：否则 compare 可能拿到上一个 SHA 的旧 bin。
-          for f in "${files[@]}"; do
-            gh release delete-asset xn-ci "$(basename "$f")" --repo leptonyu/xn --yes \
-              >/dev/null 2>&1 || true
-          done
-          echo "::error::上传 bin 到私有 release xn-ci 失败"
-          exit 1
       - name: 记已构建标记（macOS PGO）
         continue-on-error: true
         run: |
@@ -1024,11 +919,10 @@ jobs:
   # ---------------------------------------------------------------- compare
   linux-compare:
     name: pgo.compare x86_64（不重编）
-    # 普通 bin 和 tuned bin 分属两个 job，这里把两边的 bin 凑到一起再做同机 A/B；
-    # public artifact 不放私有产物。
-    #   compare=true：两档 build 都成功、或标记命中已构建（skipped）后跑；skipped 的档用
-    #                 xn-ci 里上次传的 bin（同一 SHA；bin 不全会下载失败，用 force=true 重编）；
-    #   compare=only：不构建，从已发布 runtime 包解出 bin —— check 已确认这一档包齐。
+    # 普通 bin 和 tuned bin 分属两个 job：这里用 fetch-bin.sh 从发布 tag 的 runtime 包
+    # （compare=true 就是这一轮刚发布的）解出两边的 bin，再做同机 A/B。
+    #   compare=true：两档 build 都成功、或标记命中已构建（skipped）后跑；
+    #   compare=only：不构建；check 已确认这一档的普通 + tuned runtime 包齐。
     needs: [check, linux-x86_64, linux-x86_64-tuned]
     if: |
       always() &&
@@ -1054,30 +948,18 @@ jobs:
           path: .cache/xn-src
           fetch-depth: 1
           persist-credentials: false
-      - name: 准备 compare 的 bin（only=发布包 / true=xn-ci）
+      - name: 准备 compare 的 bin（从发布包的 runtime 包解）
         env:
           GH_TOKEN: ${{ secrets.XN_REPO_TOKEN }}
-          COMPARE: ${{ inputs.compare }}
           TAG: ${{ needs.check.outputs.release_tag }}
         run: |
           set -euo pipefail
           mkdir -p xn/dist
-          if [ "$COMPARE" = "only" ]; then
-            echo "::notice::compare=only：从发布 $TAG 的 runtime 包解出两档 bin（不重编）"
-            ./xn/fetch-bin.sh \
-              --src "$GITHUB_WORKSPACE/.cache/xn-src" \
-              --target x86_64-unknown-linux-gnu \
-              --tag "$TAG"
-          else
-            gh release download xn-ci --repo leptonyu/xn \
-              --pattern 'xn.x86_64-unknown-linux-gnu.*.bin' --dir xn/dist --clobber || true
-            for f in xn.x86_64-unknown-linux-gnu.release.bin xn.x86_64-unknown-linux-gnu.tuned.bin; do
-              if [ ! -f "xn/dist/$f" ]; then
-                echo "::error::xn-ci 里缺 $f：compare=true 时某一档若是 skipped，说明它上次的 bin 不在中转 release；用 force=true 重编这一档，或先跑一轮构建"
-                exit 1
-              fi
-            done
-          fi
+          echo "::notice::从发布 $TAG 的 runtime 包解出两档 bin（不重编）"
+          ./xn/fetch-bin.sh \
+            --src "$GITHUB_WORKSPACE/.cache/xn-src" \
+            --target x86_64-unknown-linux-gnu \
+            --tag "$TAG"
           ls -l xn/dist
       - name: Install gate rig dependencies
         # pgo.compare 的 t1 由上游 compare-ci 自己装 iperf3/openssl；gate 三拓扑还要
@@ -1097,32 +979,26 @@ jobs:
             --src "$GITHUB_WORKSPACE/.cache/xn-src" \
             --target x86_64-unknown-linux-gnu \
             --rounds 6
-      - name: 对比报告归档到私有 release
-        # 报告里有私有代码的符号/函数名，不能进 public artifact。
+      - name: 展示 compare 报告（只打 job 日志）
+        # 报告里有私有代码的符号/函数名：不传 artifact，也不传 release，只留在 job 日志。
         if: always()
-        env:
-          GH_TOKEN: ${{ secrets.XN_REPO_TOKEN }}
         run: |
           set -euo pipefail
-          args=()
-          for d in target/test-runs target/pgo; do
-            if [[ -d ".cache/xn-src/$d" ]]; then args+=("$d"); fi
+          shopt -s nullglob
+          files=(.cache/xn-src/target/pgo/*.md .cache/xn-src/target/test-runs/last-report.md)
+          (( ${#files[@]} )) || { echo "没有 compare 报告"; exit 0; }
+          for f in "${files[@]}"; do
+            echo "===== ${f#.cache/xn-src/} ====="
+            cat "$f"
+            echo
           done
-          (( ${#args[@]} )) || { echo "没有 compare 产物，跳过"; exit 0; }
-          tar -czf "compare-x86_64-linux-gnu.tar.gz" -C .cache/xn-src "${args[@]}"
-          for i in 1 2 3 4; do
-            gh release upload xn-ci "compare-x86_64-linux-gnu.tar.gz" --repo leptonyu/xn --clobber && exit 0
-            sleep $((i * 2))
-          done
-          echo "::error::上传对比报告失败"
-          exit 1
 
   macos-compare:
     name: pgo.compare aarch64-macos（只比尺寸，不重编）
     # macOS 产物是 Mach-O，Linux perf rig 跑不了：只比两个 bin 的大小，同样不重编。
-    #   compare=true：两档 build 都成功、或标记命中已构建（skipped）后跑；skipped 的档用
-    #                 xn-ci 里上次传的 bin（同一 SHA；bin 不全会下载失败，用 force=true 重编）；
-    #   compare=only：从已发布 runtime 包解出 bin，check 已确认这一档包齐。
+    # 两边 bin 都用 fetch-bin.sh 从发布 tag 的 runtime 包解出（compare=true 就是这一轮刚发布的）。
+    #   compare=true：两档 build 都成功、或标记命中已构建（skipped）后跑；
+    #   compare=only：不构建；check 已确认这一档的普通 + tuned runtime 包齐。
     needs: [check, macos-aarch64, macos-aarch64-tuned]
     if: |
       always() &&
@@ -1148,30 +1024,18 @@ jobs:
           path: .cache/xn-src
           fetch-depth: 1
           persist-credentials: false
-      - name: 准备 compare 的 bin（only=发布包 / true=xn-ci）
+      - name: 准备 compare 的 bin（从发布包的 runtime 包解）
         env:
           GH_TOKEN: ${{ secrets.XN_REPO_TOKEN }}
-          COMPARE: ${{ inputs.compare }}
           TAG: ${{ needs.check.outputs.release_tag }}
         run: |
           set -euo pipefail
           mkdir -p xn/dist
-          if [ "$COMPARE" = "only" ]; then
-            echo "::notice::compare=only：从发布 $TAG 的 runtime 包解出两档 bin（不重编）"
-            ./xn/fetch-bin.sh \
-              --src "$GITHUB_WORKSPACE/.cache/xn-src" \
-              --target aarch64-apple-darwin \
-              --tag "$TAG"
-          else
-            gh release download xn-ci --repo leptonyu/xn \
-              --pattern 'xn.aarch64-apple-darwin.*.bin' --dir xn/dist --clobber || true
-            for f in xn.aarch64-apple-darwin.release.bin xn.aarch64-apple-darwin.tuned.bin; do
-              if [ ! -f "xn/dist/$f" ]; then
-                echo "::error::xn-ci 里缺 $f：compare=true 时某一档若是 skipped，说明它上次的 bin 不在中转 release；用 force=true 重编这一档，或先跑一轮构建"
-                exit 1
-              fi
-            done
-          fi
+          echo "::notice::从发布 $TAG 的 runtime 包解出两档 bin（不重编）"
+          ./xn/fetch-bin.sh \
+            --src "$GITHUB_WORKSPACE/.cache/xn-src" \
+            --target aarch64-apple-darwin \
+            --tag "$TAG"
           ls -l xn/dist
       - name: Run pgo.compare (size-only on macOS)
         run: |
@@ -1181,25 +1045,19 @@ jobs:
             --target aarch64-apple-darwin \
             --size-only \
             --rounds 6
-      - name: 对比报告归档到私有 release
-        # 报告里有私有代码的符号/函数名，不能进 public artifact。
+      - name: 展示 compare 报告（只打 job 日志）
+        # 报告里有私有代码的符号/函数名：不传 artifact，也不传 release，只留在 job 日志。
         if: always()
-        env:
-          GH_TOKEN: ${{ secrets.XN_REPO_TOKEN }}
         run: |
           set -euo pipefail
-          args=()
-          for d in target/test-runs target/pgo; do
-            if [[ -d ".cache/xn-src/$d" ]]; then args+=("$d"); fi
+          shopt -s nullglob
+          files=(.cache/xn-src/target/pgo/*.md .cache/xn-src/target/test-runs/last-report.md)
+          (( ${#files[@]} )) || { echo "没有 compare 报告"; exit 0; }
+          for f in "${files[@]}"; do
+            echo "===== ${f#.cache/xn-src/} ====="
+            cat "$f"
+            echo
           done
-          (( ${#args[@]} )) || { echo "没有 compare 产物，跳过"; exit 0; }
-          tar -czf "compare-aarch64-macos.tar.gz" -C .cache/xn-src "${args[@]}"
-          for i in 1 2 3 4; do
-            gh release upload xn-ci "compare-aarch64-macos.tar.gz" --repo leptonyu/xn --clobber && exit 0
-            sleep $((i * 2))
-          done
-          echo "::error::上传对比报告失败"
-          exit 1
 
   # ---------------------------------------------------------------- record
   # 记账只看**普通档**（x86_64 / armv7 / macOS 三个 job）：tuned 是独立 job，挂了不影响

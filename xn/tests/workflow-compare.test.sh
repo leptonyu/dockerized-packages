@@ -24,6 +24,15 @@ check() { # check <描述> <命令...>
 has() { # has <描述> <必须出现的字面串>
 	check "$1" grep -qF -- "$2" "$wf"
 }
+absent() { # absent <描述> <必须不出现的字面串>
+	local what="$1" pat="$2"
+	if grep -qF -- "$pat" "$wf"; then
+		printf '  FAIL %s（workflow 里还有：%s）\n' "$what" "$pat" >&2
+		fail=1
+	else
+		printf '  ok   %s\n' "$what"
+	fi
+}
 
 [[ -f "$wf" ]] || { echo "找不到 $wf" >&2; exit 2; }
 
@@ -38,7 +47,9 @@ has "bins 从发布包清点" 'gh release view "$TAG"'
 has "bins 检查普通 runtime 包" 'has "xn.x86_64-unknown-linux-gnu.tar.xz"'
 has "bins 检查 tuned runtime 包" 'has "xn.x86_64-unknown-linux-gnu.tuned.tar.xz"'
 has "compare=only 用 fetch-bin.sh 解包" './xn/fetch-bin.sh'
-has "compare=true 仍从 xn-ci 取 bin" 'gh release download xn-ci'
+check "两个 compare job 都用 fetch-bin.sh 解包（不只 compare=only）" \
+	test "$(grep -cF './xn/fetch-bin.sh' "$wf")" -eq 2
+absent "没有 xn-ci 临时 release" 'xn-ci'
 has "compare job 打开 gate 三拓扑 A/B" 'XN_PGO_GATE: "1"'
 has "compare job 装 gate rig 依赖" 'apt-install.sh" socat iperf3 openssl jq iproute2'
 has "x86_64 compare 只跑包齐的档" \
@@ -47,8 +58,9 @@ has "macOS compare 只跑包齐的档" \
 	"inputs.compare == 'only' && needs.check.outputs.bins_macos == 'true'"
 has "compare=only 时 build job 不跑（decide 里不看标记直接全 false）" \
 	'if [ "$COMPARE" != "only" ]; then'
-has "bin 每轮都传（不只 compare=true 才传）" \
-	"continue-on-error: \${{ inputs.compare != 'true' }}"
+absent "不再把对比报告打包上传到 release" 'compare-x86_64-linux-gnu.tar.gz'
+absent "不再把对比报告打包上传到 release（macOS）" 'compare-aarch64-macos.tar.gz'
+has "compare 报告打到 job 日志" 'target/pgo/*.md'
 has "compare=true 容忍一档已构建跳过" \
 	"(needs.linux-x86_64.result == 'success' || needs.linux-x86_64.result == 'skipped')"
 

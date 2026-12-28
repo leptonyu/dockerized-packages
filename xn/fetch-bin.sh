@@ -6,9 +6,9 @@
 #   ./xn/fetch-bin.sh --target aarch64-apple-darwin --tag v6.0.0
 #
 # 为什么从发布包解：release 里只有 runtime 包（`xn.<triple>.tar.xz` /
-# `xn.<triple>.tuned.tar.xz`），没有单独的 `.bin`。`compare=only` 要能对**已经发布**的
-# 构建单独跑，就从包里把 `xn` 解出来，写成 compare.sh 认的
-# `xn.<triple>.{release,tuned}.bin`；这样不再依赖 compare=true 那一轮往 `xn-ci` 传的 bin。
+# `xn.<triple>.tuned.tar.xz`），没有单独的 `.bin`。compare=true / compare=only 都从发布
+# tag 的 runtime 包里把 `xn` 解出来，写成 compare.sh 认的
+# `xn.<triple>.{release,tuned}.bin`；不再依赖单独的临时 release 传 bin。
 #
 # 依赖：gh（私有仓库要 GH_TOKEN，只读足够）、tar（xz）、sha256sum 或 shasum。
 #

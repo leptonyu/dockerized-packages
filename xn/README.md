@@ -288,15 +288,16 @@ schedule 绑定：
 
 ## 对比测试（pgo.compare）
 
-`build.sh` 会把两档的 xn 二进制留在 `xn/dist/xn.<triple>.{release,tuned}.bin`。`compare=true`
-时，每个 build job 成功后把这两份 bin 传到**私有上游仓库的固定 prerelease `xn-ci`**
-（`gh release upload --clobber`，单 tag 不累积），compare job 再从那里取回。
+`build.sh` 会把两档的 xn 二进制留在 `xn/dist/xn.<triple>.{release,tuned}.bin`。
 
-`compare=only` 不依赖 `xn-ci`，也不需要本轮构建：它直接下载已发布 tag（默认
-`v<Cargo.toml version>`，可用 `tag` 输入覆盖）里的两档 runtime 包
-`xn.<triple>.tar.xz` / `xn.<triple>.tuned.tar.xz`，用 [`fetch-bin.sh`](fetch-bin.sh)
-解出 `xn`，写成 compare 认的 `xn.<triple>.{release,tuned}.bin`。所以只要发布包在，
-即使 `xn-ci` 里没有 bin（例如那一轮没开 compare，或 bin 上传失败）也能补对比。
+`compare=true` 时，两档 build job 分别把 runtime 包
+`xn.<triple>.tar.xz` / `xn.<triple>.tuned.tar.xz` 发布到上游 `v<version>` release；
+compare job 用 [`fetch-bin.sh`](fetch-bin.sh) 从该 tag 的发布包解出两档 `xn`，写成
+compare 认的 `xn.<triple>.{release,tuned}.bin`（不重编）。不另建临时 release。
+
+`compare=only` 也一样从发布 tag（默认 `v<Cargo.toml version>`，可用 `tag` 输入覆盖）
+的 runtime 包解 bin，只是**不构建**：只要发布包在，即使这一轮没开 compare / 没编东西，
+也能补对比。
 
 `pgo.compare` 是一个独立 job，把两份 bin 交给 [`compare.sh`](compare.sh)，后者再摆成上游
 `build-tuned` 的 run 目录，交给上游 `scripts/test/pgo/compare-ci.sh --no-build`：
@@ -309,8 +310,8 @@ target/tune/prebuilt-<UTC>/02-optimize/xn.tuned    ← tuned 包里的 xn（优�
 于是 `pgo.compare` 就是拿这两个 bin 做同机 A/B（`scripts/perf/run.sh run t1
 --binary control --binary-b tuned`，A,B,B,A 轮转），macOS 的产物是 Mach-O，自动退
 `pgo.compare.size` 只比大小。报告落在上游 checkout 的 `target/pgo/`、`target/test-runs/`，
-workflow 打包成 `compare-<triple>.tar.gz` 传到 `xn-ci` release（报告里有私有符号名，
-不进 public artifact）。
+并在 job 日志里打印（`target/pgo/*.md` 和 `target/test-runs/last-report.md`；报告里有
+私有符号名，不进 public artifact，也不上传 release）。
 
 Linux x86_64 的 compare job 在 t1 之后还会跑 **gate 三拓扑 A/B**（上游
 `scripts/test/pgo/compare-gate.sh`，`r0-mwss-raw` / `r0-mwss-ws` / `r0-two-proc`
@@ -326,7 +327,7 @@ inputs，按 `false` 处理，定时构建只出包、不跑对比）：
 
 | 取值 | 行为 |
 | --- | --- |
-| `true`（默认） | 本轮两档构建都成功（或命中已构建标记、skipped）后跑；skipped 的档用 `xn-ci` 里上次的 bin，bin 不全就报错（`force=true` 重编那一档） |
+| `true`（默认） | 本轮两档构建都成功（或命中已构建标记、skipped）后跑；从发布 tag 的 runtime 包解出两档 bin 做 A/B，包缺了直接报错（`force=true` 重编那一档） |
 | `false` | 只编不跑 compare（只要出包时用；也是定时触发的行为） |
 | `only` | **完全跳过构建**，从已发布 `v<version>` 的两档 runtime 包解出 bin 单独跑；`target=all` 时只跑包齐的那档，点名单个平台却缺包会在 `check` 里直接报错 |
 
@@ -334,9 +335,8 @@ inputs，按 `false` 处理，定时构建只出包、不跑对比）：
 它用的是**发布 tag** 对应的 runtime 包；tag 默认由当前上游 SHA 的 `Cargo.toml` 版本推出来，
 如果该版本发布包是更早提交发的，bin 不一定对应当前 `main` 的 SHA。要保证 bin 和源码对得上，
 先跑一轮 `compare=true`（或 `force=true`）重新发布；也可以用 `tag` 输入指定一个已知 release。
-`compare=true` 时某一档如果因为已构建标记跳过，就直接用它上次传的 `xn-ci` bin（同一 SHA）；
-bin 上传失败时会把同名旧 bin 删掉，避免 compare 误用上一个 SHA 的 bin。上传失败只在
-`compare=true` 时让 build job 红（对比要靠它），其余时候只告警、不影响发布。
+`compare=true` 时某一档如果因为已构建标记跳过，同样从发布 tag 的 runtime 包解 bin；
+bin 对应的提交和 `compare=only` 一样取决于该发布 tag 的包（见上）。
 
 ```bash
 ./xn/build.sh                                   # 先编两档（产物 + bin 都在 xn/dist）

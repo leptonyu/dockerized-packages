@@ -64,11 +64,13 @@ check "标记 key 用摘要 + job 名：xn-built-<sha256>-<job>" \
 check "标记内容只写 built" \
 	grep -qF "printf 'built" "$wf"
 
-printf '\n== 3) bin 中转走私有 release，而不是公开存储\n'
-check "compare 从私有 release 取 bin" \
-	grep -qF 'gh release download xn-ci' "$wf"
-check "build job 把 bin 传到私有 release" \
-	grep -qF 'gh release upload xn-ci' "$wf"
+printf '\n== 3) compare 不建临时 release，也不上传报告\n'
+absent "没有 xn-ci 临时 release" 'xn-ci'
+absent "没有对比报告归档步骤" '对比报告归档'
+check "compare 用发布包解 bin（fetch-bin.sh）" \
+	grep -qF './xn/fetch-bin.sh' "$wf"
+check "compare 报告打到 job 日志" \
+	grep -qF 'target/pgo/*.md' "$wf"
 
 if ((fail)); then
 	printf '\n失败：workflow 违反了「不缓存/不上传上游派生内容」的约束\n' >&2
