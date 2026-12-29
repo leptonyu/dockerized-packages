@@ -20,7 +20,7 @@ CN_FORCED="sdxpass.com googleapis.cn"
 # ipinfo.io 是 domain.txt 里的手工 fake 例外，不能被 filter_49 误伤成 ads。
 ADS_EXCLUDE="ipinfo.io"
 # 固定加入 ads 的域名：filter_49 / v2fly @ads 没覆盖，但需要全网拦截。
-ADS_FORCED="aiahk88.com aiahk01.com aiahk02.com"
+ADS_FORCED="aiahk88.com aiahk01.com aiahk02.com 1passwordreport.com"
 OUT="${1:-all}"
 
 # 脚本在本目录生成产物；上游两个 checkout 在仓库根目录（CI 在仓库根 clone）。
